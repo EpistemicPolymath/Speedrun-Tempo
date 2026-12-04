@@ -1,7 +1,20 @@
-;; goal_src/user/goal-tempo.gc
+;;-*-Lisp-*-
+(in-package goal)
+
+;; =============================================================================
+;; OpenGOAL Speedrun Practice Mod & Rhythm Coach (goal-tempo)
+;; 
+;; A real-time movement tech coach, auditory metronome, and 3D visual cue system
+;; designed to train high-level Jak & Daxter speedrunning mechanics.
+;;
+;; Runs as a cooperative multitasking process (tempo-coach-process) at 60 FPS
+;; (300 Hz internal engine ticks) on the GOAL virtual machine heap.
+;; =============================================================================
 
 
-;; 1. Define our custom process type with heap fields to prevent stack overflows! [Process and State, Type system]
+;; -----------------------------------------------------------------------------
+;; 1. Process Type Definition (Heap-allocated to prevent 256-byte stack overflow)
+;; -----------------------------------------------------------------------------
 (deftype tempo-coach-process (process)
   ((last-beat-idx       int32)
    (last-state          symbol)
@@ -11,83 +24,452 @@
    (p2-captured         symbol)
    (p3-captured         symbol)
    (beat-start-ticks    int32)
-   (played-beat-2       symbol)
-   (played-beat-3       symbol)
+   (goggles-t1          int32)
+   (goggles-active      symbol)
+   (apex-peak-tick      int32)
+   (apex-eval-active    symbol)
+   (ground-pound-flop   symbol)
+   (slope-cancelled     symbol)
+   (cue-color           rgba)
+   (last-frame-ticks    int32)
+   (frame-delta-frames  int32)
+   (last-beat-tick      int32)
+   (last-input-tick     int32)
+   (last-timing-delta   int32)
    )
   )
 
-(define TRAINER_SETTINGS_VERSION #x1) ;; Version header for config file validation
+(define TRAINER_SETTINGS_VERSION #x2)
 
+;; -----------------------------------------------------------------------------
+;; 2. Trainer Persistent Settings Type (matches progress-pc.gc)
+;; -----------------------------------------------------------------------------
 (deftype trainer-settings (basic)
-   ((version             uint64)
-   (trainer-enabled?     symbol) ;; #t or #f toggle
-   (active-preset-idx    int32) ;; 0 = PRJ, 1 = Ledge Boost, 2 = Extended, etc.
-   (target-bpm           float) ;; Target tempo for metronome (float to match progress-pc slider)
-   (metronome-volume     float) ;; Audio volume (0.0 to 1.0)
-   )
-  (:methods ;; Declarations for I/O operations (file reading, file writing, memory resetting, and disk committing)
+   ((version               uint64)
+    (trainer-enabled?      symbol) ;; #t or #f toggle
+    (active-preset-idx     int32)  ;; Active drill index (0 to 13)
+    (active-preset-float   float)  ;; Float mirror for pause menu slider
+    (target-bpm            float)  ;; Target tempo for metronome
+    (metronome-volume      float)  ;; Audio volume (0.0 to 1.0)
+    )
+  (:methods
     (new (symbol type) _type_)
     (reset (_type_) none)
     (read-from-file (_type_ string) symbol)
     (commit-to-file (_type_) none)
     (write-to-file (_type_ string) symbol)
-    (load-settings (_type_) int) 
-    ) 
-)
+    (load-settings (_type_) int)
+    )
+  )
 
-;; Global instance pointer 
+;; Global instance pointer
 (define *trainer-settings* (the-as trainer-settings #f))
 
-;; Global variables to track state [Language basics]
+;; -----------------------------------------------------------------------------
+;; 3. Drill Preset Structure & Directory
+;; -----------------------------------------------------------------------------
+(deftype tempo-drill-preset (structure)
+  ((id            int32)
+   (title         string)
+   (category      symbol)  ;; 'chain, 'boosted, 'extended, 'apex, 'goggles, 'swim, 'slope-cancel, 'ground-pound, 'water-hop
+   (state-1       symbol)
+   (state-2       symbol)
+   (state-3       symbol)
+   (btn-1         symbol)
+   (btn-2         symbol)
+   (btn-3         symbol)
+   (target-bpm    int32)
+   (ideal-gap1    int32)   ;; Expected frames for Gap 1
+   (ideal-gap2    int32)   ;; Expected frames for Gap 2
+   (description   string)
+   (tip-line1     string)
+   (tip-line2     string)
+   (teleport-loc  string)
+   (give-eco      symbol)
+   )
+  )
+
+;; Directory of all movement tech presets
+;; Each preset defines exact state targets, physical inputs, target BPM, and coaching advice.
+(define *drill-presets*
+  (new 'static 'boxed-array :type tempo-drill-preset
+    ;; Preset 0: Punch-Roll-Jump (PRJ)
+    ;; Flat-ground forward speed maintenance. Lunge attack canceled instantly into roll and flip.
+    (new 'static 'tempo-drill-preset
+         :id 0
+         :title "Punch-Roll-Jump (PRJ)"
+         :category 'chain
+         :state-1 'target-running-attack
+         :state-2 'target-wheel
+         :state-3 'target-wheel-flip
+         :btn-1 'square
+         :btn-2 'l1
+         :btn-3 'x
+         :target-bpm 120
+         :ideal-gap1 2
+         :ideal-gap2 2
+         :description "Lunge cancel into rolljump for rapid flat ground traversal."
+         :tip-line1 "Tap Square to lunge, then immediately tap L1 to roll."
+         :tip-line2 "Tap X on the roll's crest to jump flip forward."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 1: Ledge Boosted Jump (Ledge Boost / Max Distance)
+    ;; Slow-walk right up to the cliff lip. At the edge, tap Punch (Square) -> instant Uppercut (X).
+    ;; In mid-air, DELAY Circle until the end/crest of the arc for maximum horizontal glide.
+    (new 'static 'tempo-drill-preset
+         :id 1
+         :title "Ledge Boosted Jump"
+         :category 'boosted
+         :state-1 'target-running-attack
+         :state-2 'target-attack-uppercut-jump
+         :state-3 'target-attack-air
+         :btn-1 'square
+         :btn-2 'x
+         :btn-3 'circle
+         :target-bpm 130
+         :ideal-gap1 1
+         :ideal-gap2 14
+         :description "Slow-walk to edge, instant Square->X, then DELAY Circle in mid-air for distance."
+         :tip-line1 "Slow-walk to cliff lip! Tap Square -> instant X at the edge."
+         :tip-line2 "In mid-air, DELAY Circle until the end of the arc for max distance."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 2: Extended Uppercut (Ledge Slide-In / Max Height Pop)
+    ;; Initiated slightly before the edge. Tap Punch (Square) to slide into the lip.
+    ;; Cancel into Uppercut (X) and hold Circle (quick spin <= 21f) for max height.
+    (new 'static 'tempo-drill-preset
+         :id 2
+         :title "Extended Uppercut"
+         :category 'extended
+         :state-1 'target-running-attack
+         :state-2 'target-attack-uppercut-jump
+         :state-3 'target-attack-air
+         :btn-1 'square
+         :btn-2 'x
+         :btn-3 'circle
+         :target-bpm 110
+         :ideal-gap1 6
+         :ideal-gap2 16
+         :description "Punch before edge to slide forward, then quick Uppercut + quick Spin for height."
+         :tip-line1 "Punch back from edge to slide forward into the lip."
+         :tip-line2 "Cancel into X and hold Circle (quick spin <= 21f) for max height."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 3: Extended Roll Jump
+    ;; Roll along flat ground, delaying the jump until the absolute final frames of the roll.
+    (new 'static 'tempo-drill-preset
+         :id 3
+         :title "Extended Roll Jump"
+         :category 'chain
+         :state-1 'target-wheel
+         :state-2 'target-wheel-flip
+         :state-3 'none
+         :btn-1 'l1
+         :btn-2 'x
+         :btn-3 'none
+         :target-bpm 190
+         :ideal-gap1 16
+         :ideal-gap2 0
+         :description "Delay jump until the end of the roll for maximum horizontal glide."
+         :tip-line1 "Roll (L1), let Jak roll along the ground,"
+         :tip-line2 "then tap X right before the roll stops to preserve momentum."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 4: Ledge Uppercut Cancel (Slope/Ledge Collision Cancel)
+    ;; Uppercut into steep rock/wall (Fisherman's ledge in Jungle) to cancel into aerial standing state.
+    (new 'static 'tempo-drill-preset
+         :id 4
+         :title "Ledge Uppercut Cancel"
+         :category 'slope-cancel
+         :state-1 'target-running-attack
+         :state-2 'target-attack-uppercut-jump
+         :state-3 'target-stance
+         :btn-1 'square
+         :btn-2 'x
+         :btn-3 'triangle
+         :target-bpm 120
+         :ideal-gap1 2
+         :ideal-gap2 6
+         :description "Uppercut into steep ledge/wall to cancel into aerial standing state."
+         :tip-line1 "Uppercut into steep rock/wall (Fisherman's ledge in Jungle)."
+         :tip-line2 "Collision cancels into standing stance! Tap Triangle/Circle in mid-air."
+         :teleport-loc "jungle-start"
+         :give-eco 'none)
+
+    ;; Preset 5: Rolljump High Jump (Bounce Jump)
+    ;; Frame-perfect high jump on the exact first frame of rolljump landing.
+    (new 'static 'tempo-drill-preset
+         :id 5
+         :title "Rolljump High Jump"
+         :category 'chain
+         :state-1 'target-wheel-flip
+         :state-2 'target-hit-ground
+         :state-3 'target-high-jump
+         :btn-1 'l1
+         :btn-2 'x
+         :btn-3 'x
+         :target-bpm 100
+         :ideal-gap1 15
+         :ideal-gap2 1
+         :description "Frame-perfect high jump on the exact first frame of rolljump landing."
+         :tip-line1 "Rolljump (L1+X), hold Left Stick on descent,"
+         :tip-line2 "and tap X on the exact first frame feet touch the floor."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 6: Ground Pound Jump (Flop Rebound)
+    ;; Jump, initiate aerial body slam (flop), and rebound jump on ground impact.
+    (new 'static 'tempo-drill-preset
+         :id 6
+         :title "Ground Pound Jump"
+         :category 'ground-pound
+         :state-1 'target-jump
+         :state-2 'target-flop
+         :state-3 'target-high-jump
+         :btn-1 'x
+         :btn-2 'square
+         :btn-3 'x
+         :target-bpm 110
+         :ideal-gap1 8
+         :ideal-gap2 1
+         :description "Jump, body slam (flop), and rebound jump on ground impact."
+         :tip-line1 "Jump (X), body slam (Square) in mid-air,"
+         :tip-line2 "then press X right as Jak impacts the ground to rebound high."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 7: Double Jump Apex Timing
+    ;; Press second Jump (X) exactly at zero vertical speed (apex) for max height.
+    (new 'static 'tempo-drill-preset
+         :id 7
+         :title "Double Jump Apex"
+         :category 'apex
+         :state-1 'target-jump
+         :state-2 'target-double-jump
+         :state-3 'none
+         :btn-1 'x
+         :btn-2 'x
+         :btn-3 'none
+         :target-bpm 160
+         :ideal-gap1 22
+         :ideal-gap2 0
+         :description "Press second Jump (X) exactly at zero vertical speed (apex) for max height."
+         :tip-line1 "Jump (X), watch Jak rise to true apex (zero vertical speed),"
+         :tip-line2 "then tap X again for maximum jump height."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 8: Goggles Double-Tap
+    ;; Rapid double-tap first-person camera (<= 15 frames) to cancel fall damage.
+    (new 'static 'tempo-drill-preset
+         :id 8
+         :title "Goggles Double-Tap"
+         :category 'goggles
+         :state-1 'target-look-around
+         :state-2 'none
+         :state-3 'none
+         :btn-1 'triangle
+         :btn-2 'triangle
+         :btn-3 'none
+         :target-bpm 240
+         :ideal-gap1 12
+         :ideal-gap2 0
+         :description "Rapid double-tap first-person camera (<= 15 frames) to cancel fall damage."
+         :tip-line1 "Double-tap Triangle quickly (<= 15 frames)"
+         :tip-line2 "to enter and exit goggles, resetting fall damage velocity."
+         :teleport-loc "training-warp"
+         :give-eco 'none)
+
+    ;; Preset 9: Fast Swimming Cadence
+    ;; Pulse Left Stick forward at 220 BPM to maintain maximum stroke thrust.
+    (new 'static 'tempo-drill-preset
+         :id 9
+         :title "Fast Swimming Cadence"
+         :category 'swim
+         :state-1 'target-swim-walk
+         :state-2 'none
+         :state-3 'none
+         :btn-1 'none
+         :btn-2 'none
+         :btn-3 'none
+         :target-bpm 220
+         :ideal-gap1 0
+         :ideal-gap2 0
+         :description "Pulse Left Stick forward at 220 BPM to maintain maximum stroke thrust."
+         :tip-line1 "While swimming, release Left Stick at stroke peak,"
+         :tip-line2 "then push forward again at 220 BPM to bypass glide deceleration."
+         :teleport-loc "beach-start"
+         :give-eco 'none)
+
+    ;; Preset 10: Quad Jump (Yellow Eco)
+    ;; Apex double jump with midair Yellow Eco blast for extreme vertical gain.
+    (new 'static 'tempo-drill-preset
+         :id 10
+         :title "Quad Jump (Yellow Eco)"
+         :category 'chain
+         :state-1 'target-jump
+         :state-2 'target-double-jump
+         :state-3 'target-yellow-jump-blast
+         :btn-1 'x
+         :btn-2 'x
+         :btn-3 'square
+         :target-bpm 100
+         :ideal-gap1 12
+         :ideal-gap2 10
+         :description "Apex double jump with midair Yellow Eco blast for extreme vertical gain."
+         :tip-line1 "Jump to apex, double-jump (X), fire blast (Square),"
+         :tip-line2 "and hold Circle to spin kick for supreme height."
+         :teleport-loc "maincave-start"
+         :give-eco 'eco-yellow)
+
+    ;; Preset 11: Short Punch Cadence
+    ;; Rapid short punch chaining without triggering attack recovery lockout.
+    (new 'static 'tempo-drill-preset
+         :id 11
+         :title "Short Punch Cadence"
+         :category 'chain
+         :state-1 'target-running-attack
+         :state-2 'target-stance
+         :state-3 'target-running-attack
+         :btn-1 'square
+         :btn-2 'none
+         :btn-3 'square
+         :target-bpm 150
+         :ideal-gap1 21
+         :ideal-gap2 3
+         :description "Rapid short punch chaining without triggering attack recovery lockout."
+         :tip-line1 "Tap Square briefly without holding forward (< 3f) to jab."
+         :tip-line2 "Tap Square again on the 150 BPM beat (24f cycle) to chain."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 12: Long Punch Cadence
+    ;; Full-distance punch chaining for maximum flat-ground traversal.
+    (new 'static 'tempo-drill-preset
+         :id 12
+         :title "Long Punch Cadence"
+         :category 'chain
+         :state-1 'target-running-attack
+         :state-2 'target-stance
+         :state-3 'target-running-attack
+         :btn-1 'square
+         :btn-2 'none
+         :btn-3 'square
+         :target-bpm 80
+         :ideal-gap1 22
+         :ideal-gap2 2
+         :description "Full-distance punch chaining for maximum flat-ground traversal."
+         :tip-line1 "Hold Square for full lunge distance across the floor."
+         :tip-line2 "Tap Square again on the metronome beat on the exact first recovery frame."
+         :teleport-loc ""
+         :give-eco 'none)
+
+    ;; Preset 13: Water Hopping (Blue Eco)
+    ;; Rebound jump off water surface with Blue Eco without entering swim.
+    (new 'static 'tempo-drill-preset
+         :id 13
+         :title "Water Hopping (Blue Eco)"
+         :category 'water-hop
+         :state-1 'target-jump
+         :state-2 'target-jump
+         :state-3 'none
+         :btn-1 'x
+         :btn-2 'x
+         :btn-3 'none
+         :target-bpm 110
+         :ideal-gap1 12
+         :ideal-gap2 0
+         :description "Rebound jump off water surface with Blue Eco without entering swim."
+         :tip-line1 "Jump over water with Blue Eco active."
+         :tip-line2 "Tap X right as feet touch water to rebound instead of sinking."
+         :teleport-loc "beach-start"
+         :give-eco 'eco-blue)
+    )
+  )
+
+;; -----------------------------------------------------------------------------
+;; 4. Active Drill State Variables
+;; -----------------------------------------------------------------------------
 (define *tempo-process* (the-as handle #f))
 (define *tempo-bpm* 120)
-(define *tempo-beats-per-measure* 3) ;; 3 beats: Downbeat -> Gap 1 Echo -> Gap 2 Echo
+(define *tempo-beats-per-measure* 3)
 
-;; --- DYNAMIC DRILL BLUEPRINT ---
+;; Active preset registers
 (define *drill-title* "Punch-Roll-Jump (PRJ)")
+(define *drill-category* 'chain)
 (define *drill-state-1* 'target-running-attack)
 (define *drill-state-2* 'target-wheel)
-(define *drill-state-3* 'target-wheel-flip) ;; Corrected from target-flip to target-wheel-flip! [Symbol Index]
+(define *drill-state-3* 'target-wheel-flip)
 
 (define *drill-btn-1* 'square)
 (define *drill-btn-2* 'l1)
 (define *drill-btn-3* 'x)
 
-;; Learned state-machine bounds (Auto-updated in real-time)
+(define *drill-ideal-gap1* 2)
+(define *drill-ideal-gap2* 2)
+(define *drill-description* "Lunge cancel into rolljump for rapid flat ground traversal.")
+(define *drill-tip-line1* "Tap Square to lunge, then immediately tap L1 to roll.")
+(define *drill-tip-line2* "Tap X on the roll's crest to jump flip forward.")
+(define *drill-teleport-loc* "")
+(define *drill-give-eco* 'none)
+
+;; Learned state bounds
 (define *learned-gap1-min* 999)
 (define *learned-gap1-max* 0)
 (define *learned-gap2-min* 999)
 (define *learned-gap2-max* 0)
 
-;; State Transition Timestamps (300Hz ticks)
+;; Timestamps (300Hz ticks)
 (define *t1* 0)
 (define *t2* 0)
 (define *t3* 0)
-
-;; Physical Input Timestamps
 (define *p2-time* 0)
 (define *p3-time* 0)
 
-;; Session Tracker Stats
-;; Symbol status to prevent heap string comparisons: 'ready, 'gap1-active, 'gap2-active, 'success, 'eaten-gap1, 'eaten-gap2, 'eaten-uppercut, 'eaten-punch-jump [Type system]
+;; Session statistics & status
 (define *drill-attempts* 0)
 (define *drill-successes* 0)
-(define *drill-status* 'ready) 
+(define *drill-status* 'ready)
 
-;; Helper to format physical button names with authentic controller colors using ~L formats [Font Color Tables, Standard library]
-(defun format-btn-colored ((btn symbol))
+;; Specialized evaluation registers
+(define *apex-peak-tick* 0)
+(define *apex-delta-frames* 0)
+(define *goggles-latency-frames* 0)
+(define *swim-current-speed* 0.0)
+
+;; -----------------------------------------------------------------------------
+;; 5. Helper Functions & Input Handling
+;; -----------------------------------------------------------------------------
+
+(defun format-btn-name ((btn symbol))
+  "Returns clean plain text button representation."
   (cond
-    ((= btn 'square) "~24L[Square]~0L")
-    ((= btn 'circle) "~25L[Circle]~0L")
-    ((= btn 'triangle) "~26L[Triangle]~0L")
-    ((= btn 'x) "~27L[X]~0L")
-    ((= btn 'l1) "~22L[L1]~0L")
-    ((= btn 'r1) "~22L[R1]~0L")
-    (else "~1L[Button]~0L")
+    ((= btn 'square) "[Square]")
+    ((= btn 'circle) "[Circle]")
+    ((= btn 'triangle) "[Triangle]")
+    ((= btn 'x) "[X]")
+    ((= btn 'l1) "[L1]")
+    ((= btn 'r1) "[R1]")
+    ((= btn 'none) "[None]")
+    (else "[Button]")
     )
   )
 
-;; 2. Dynamic button-hold helper function [Standard library]
+(defun tempo-get-swim-rating ((speed float))
+  "Categorizes Jak's swimming velocity into performance tiers."
+  (cond
+    ((>= speed 34000.0) "MAX OVERDRIVE")
+    ((>= speed 28000.0) "FAST CRUISE")
+    ((>= speed 20000.0) "NORMAL SWIM")
+    (else "SLOW GLIDE")
+    )
+  )
+
+;; Checks whether a button is currently held down on the gamepad
 (defun cpad-hold-by-symbol? ((pad int) (btn symbol))
   (cond
     ((= btn 'x) (cpad-hold? pad x))
@@ -106,39 +488,733 @@
     )
   )
 
-;; 3. Preset Switcher with Auto-BPM calculations [Standard library]
-(defun tempo-set-drill-presets ((title string) (s1 symbol) (s2 symbol) (s3 symbol) (b1 symbol) (b2 symbol) (b3 symbol))
-  (set! *drill-title* title)
-  (set! *drill-state-1* s1)
-  (set! *drill-state-2* s2)
-  (set! *drill-state-3* s3)
-  (set! *drill-btn-1* b1)
-  (set! *drill-btn-2* b2)
-  (set! *drill-btn-3* b3)
-  
-  ;; Reset registers
-  (set! *learned-gap1-min* 999)
-  (set! *learned-gap1-max* 0)
-  (set! *learned-gap2-min* 999)
-  (set! *learned-gap2-max* 0)
-  (set! *t1* 0)
-  (set! *t2* 0)
-  (set! *t3* 0)
-  (set! *p2-time* 0)
-  (set! *p3-time* 0)
-  (set! *drill-attempts* 0)
-  (set! *drill-successes* 0)
-  (set! *drill-status* 'ready)
-  (format #t "Drill preset loaded: ~S~%" title)
+;; Custom Save/Restore Practice Spot registers
+(define *tempo-custom-pos* (new 'global 'vector))
+(define *tempo-has-custom-spot* #f)
+
+(defun tempo-save-custom-spot ()
+  "Save Jak's current 3D position as the custom practice spot."
+  (when *target*
+    (set! (-> *tempo-custom-pos* quad) (-> *target* control trans quad))
+    (set! *tempo-has-custom-spot* #t)
+    (when *trainer-settings*
+      (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume)))))
+        (sound-play-by-name (static-sound-name "item-pickup") (new-sound-id) vol-int 1200 0 (sound-group sfx) #t)))
+    (format #t "[Tempo] Saved custom practice spot at: (~m, ~m, ~m)~%"
+            (-> *tempo-custom-pos* x) (-> *tempo-custom-pos* y) (-> *tempo-custom-pos* z)))
+  (none))
+
+(defun tempo-teleport-to-location ((loc string))
+  "Safely teleport to a continue point."
+  (when (and loc (!= loc "") *game-info*)
+    (let ((cont (get-continue-by-name *game-info* loc)))
+      (when cont
+        (set! (-> *game-info* current-continue) cont)
+        (initialize! *game-info* 'game (the-as game-save #f) loc)
+        (format #t "[Tempo] Teleported to continue point: ~S~%" loc))))
+  (none))
+
+(defun tempo-teleport-active-drill ()
+  "Teleport to custom saved spot if available, or preset continue point."
+  (cond
+    ((and *target* *tempo-has-custom-spot*)
+     (set! (-> *target* control trans quad) (-> *tempo-custom-pos* quad))
+     (set! (-> *target* control transv quad) (the-as uint128 0))
+     (quaternion-identity! (-> *target* control quat))
+     (quaternion-identity! (-> *target* control quat-for-control))
+     (quaternion-identity! (-> *target* control dir-targ))
+     (when *trainer-settings*
+       (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume)))))
+         (sound-play-by-name (static-sound-name "select-menu") (new-sound-id) vol-int 0 0 (sound-group sfx) #t)))
+     (format #t "[Tempo] Warped to custom practice spot: (~m, ~m, ~m)~%"
+             (-> *tempo-custom-pos* x) (-> *tempo-custom-pos* y) (-> *tempo-custom-pos* z)))
+    ((!= *drill-teleport-loc* "")
+     (tempo-teleport-to-location *drill-teleport-loc*)))
+  (none))
+
+;; Preset Switcher: Loads target states, inputs, BPM, and advice from *drill-presets*
+(defun tempo-set-active-preset ((idx int))
+  "Activate a preset from *drill-presets* by index, configuring all targets and resetting tracking registers."
+  (if (or (< idx 0) (>= idx (-> *drill-presets* length)))
+      (set! idx 0))
+  (let ((preset (-> *drill-presets* idx)))
+    (set! *drill-title* (-> preset title))
+    (set! *drill-category* (-> preset category))
+    (set! *drill-state-1* (-> preset state-1))
+    (set! *drill-state-2* (-> preset state-2))
+    (set! *drill-state-3* (-> preset state-3))
+    (set! *drill-btn-1* (-> preset btn-1))
+    (set! *drill-btn-2* (-> preset btn-2))
+    (set! *drill-btn-3* (-> preset btn-3))
+    (set! *drill-ideal-gap1* (-> preset ideal-gap1))
+    (set! *drill-ideal-gap2* (-> preset ideal-gap2))
+    (set! *drill-description* (-> preset description))
+    (set! *drill-tip-line1* (-> preset tip-line1))
+    (set! *drill-tip-line2* (-> preset tip-line2))
+    (set! *drill-teleport-loc* (-> preset teleport-loc))
+    (set! *drill-give-eco* (-> preset give-eco))
+    (set! *tempo-bpm* (-> preset target-bpm))
+    (if (or (= (-> preset state-3) 'none)
+            (= (-> preset state-1) (-> preset state-3)))
+        (set! *tempo-beats-per-measure* 2)
+        (set! *tempo-beats-per-measure* 3))
+    (when *trainer-settings*
+      (set! (-> *trainer-settings* active-preset-idx) idx)
+      (set! (-> *trainer-settings* active-preset-float) (the float idx))
+      (set! (-> *trainer-settings* target-bpm) (the float (-> preset target-bpm))))
+    
+    ;; Reset tracking registers
+    (set! *learned-gap1-min* 999)
+    (set! *learned-gap1-max* 0)
+    (set! *learned-gap2-min* 999)
+    (set! *learned-gap2-max* 0)
+    (set! *t1* 0)
+    (set! *t2* 0)
+    (set! *t3* 0)
+    (set! *p2-time* 0)
+    (set! *p3-time* 0)
+    (set! *drill-attempts* 0)
+    (set! *drill-successes* 0)
+    (set! *drill-status* 'ready)
+    (set! *apex-peak-tick* 0)
+    (set! *apex-delta-frames* 0)
+    (set! *goggles-latency-frames* 0)
+    (set! *tempo-has-custom-spot* #f)
+    
+    ;; Play audio cue for preset change (select-menu is authentic to Jak 1 UI)
+    (when *trainer-settings*
+      (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume)))))
+        (sound-play-by-name (static-sound-name "select-menu") (new-sound-id) vol-int 0 0 (sound-group sfx) #t)))
+    (format #t "[Tempo] Loaded Preset ~D: ~S (~A)~%" idx (-> preset title) (-> preset category))
+    )
   (none)
   )
 
-;; 4. Define the idle state containing our real-time frame loop
+;; -----------------------------------------------------------------------------
+;; 6. Process Simulation & Rendering Subroutines
+;;    Decomposed into helper functions so all temporary stack frames (string
+;;    buffers, DMA builders, vectors) are fully popped before (suspend) is called!
+;; -----------------------------------------------------------------------------
+
+(defun tempo-update-controls ((self tempo-coach-process))
+  "In-game quick preset switcher and teleport: L1 + R1 + DPad."
+  (when (and (cpad-hold? 0 l1) (cpad-hold? 0 r1) (not (cpad-hold? 0 l2)) (not (cpad-hold? 0 r2)))
+    (when (cpad-pressed? 0 left)
+      (let ((prev-idx (mod (+ (-> *trainer-settings* active-preset-idx) (+ (-> *drill-presets* length) -1)) (-> *drill-presets* length))))
+        (tempo-set-active-preset prev-idx)))
+    (when (cpad-pressed? 0 right)
+      (let ((next-idx (mod (+ (-> *trainer-settings* active-preset-idx) 1) (-> *drill-presets* length))))
+        (tempo-set-active-preset next-idx)))
+    (when (cpad-pressed? 0 up)
+      (tempo-save-custom-spot))
+    (when (cpad-pressed? 0 down)
+      (tempo-teleport-active-drill)))
+  (none)
+  )
+
+(defun tempo-update-eco ()
+  "Auto-maintain eco level for drills that require it."
+  (when (and *target* (-> *target* fact))
+    (cond
+      ((= *drill-give-eco* 'eco-yellow)
+       (when (or (!= (-> *target* fact eco-type) (pickup-type eco-yellow)) (< (-> *target* fact eco-level) 1.0))
+         (send-event *target* 'get-pickup (pickup-type eco-yellow) (-> *FACT-bank* eco-full-inc))))
+      ((= *drill-give-eco* 'eco-blue)
+       (when (or (!= (-> *target* fact eco-type) (pickup-type eco-blue)) (< (-> *target* fact eco-level) 1.0))
+         (send-event *target* 'get-pickup (pickup-type eco-blue) (-> *FACT-bank* eco-full-inc))))))
+  (none)
+  )
+
+(defun tempo-update-eval ((self tempo-coach-process) (current-ticks int))
+  "State machine and player input evaluator dispatch."
+  ;; Diagnostic Input Press Tracking
+  (when (or (cpad-pressed? 0 square)
+            (cpad-pressed? 0 x)
+            (cpad-pressed? 0 circle)
+            (cpad-pressed? 0 triangle)
+            (cpad-pressed? 0 l1)
+            (cpad-pressed? 0 r1))
+    (set! (-> self last-input-tick) current-ticks)
+    (when (> (-> self last-beat-tick) 0)
+      (let* ((ticks-per-beat (/ 18000 (max 1 *tempo-bpm*)))
+             (raw-delta (- current-ticks (-> self last-beat-tick))))
+        ;; If raw-delta is more than half a beat, player was anticipating next beat early
+        (if (> raw-delta (/ ticks-per-beat 2))
+            (set! raw-delta (- raw-delta ticks-per-beat)))
+        (set! (-> self last-timing-delta) (/ raw-delta 5)))))
+
+  ;; Physical Input Edge Tracking for Chained Drills
+  (when (or (= *drill-category* 'chain) (= *drill-category* 'boosted) (= *drill-category* 'extended))
+    (cond
+      ((cpad-hold-by-symbol? 0 *drill-btn-2*)
+       (when (and (not (-> self btn2-was-held)) (> *t1* 0) (= *t2* 0) (not (-> self p2-captured)))
+         (set! *p2-time* current-ticks)
+         (set! (-> self p2-captured) #t))
+       (set! (-> self btn2-was-held) #t))
+      (else
+       (set! (-> self btn2-was-held) #f)))
+
+    (cond
+      ((cpad-hold-by-symbol? 0 *drill-btn-3*)
+       (when (and (not (-> self btn3-was-held)) (> *t2* 0) (= *t3* 0) (not (-> self p3-captured)))
+         (set! *p3-time* current-ticks)
+         (set! (-> self p3-captured) #t))
+       (set! (-> self btn3-was-held) #t))
+      (else
+       (set! (-> self btn3-was-held) #f))))
+
+  ;; Target State Evaluation Dispatch
+  (when (and *target*
+             (-> *target* control)
+             (-> *target* state)
+             (!= (-> *target* state name) 'target-death)
+             (!= (-> *target* state name) 'target-continue))
+    (let ((s (-> *target* state name)))
+
+      ;; 1. CHAINED / BOOSTED / EXTENDED DRILLS
+      (when (or (= *drill-category* 'chain) (= *drill-category* 'boosted) (= *drill-category* 'extended))
+        (cond
+          ;; State 3: Trick Completion
+          ;; Evaluated first so continuous cadence chaining (where State 3 == State 1) works seamlessly!
+          ((and (= s *drill-state-3*)
+                (!= (-> self last-state) *drill-state-3*)
+                (= *drill-status* 'gap2-active))
+           (set! *t3* current-ticks)
+           (set! *drill-attempts* (+ *drill-attempts* 1))
+           (let ((gap2-frames (/ (- *t3* *t2*) 5)))
+             (when (and (>= gap2-frames 1) (<= gap2-frames 25))
+               (when (< gap2-frames *learned-gap2-min*) (set! *learned-gap2-min* gap2-frames))
+               (when (> gap2-frames *learned-gap2-max*) (set! *learned-gap2-max* gap2-frames)))
+             (cond
+               ;; Boosted drill: Circle MUST be delayed in mid-air (>= 8 frames) for distance
+               ((= *drill-category* 'boosted)
+                (if (< gap2-frames 8)
+                    (set! *drill-status* 'boosted-early-spin)
+                    (begin
+                      (set! *drill-status* 'success)
+                      (set! *drill-successes* (+ *drill-successes* 1)))))
+               ;; Extended drill: Circle quick pop (<= 21 frames) for height
+               ((= *drill-category* 'extended)
+                (if (> gap2-frames 21)
+                    (set! *drill-status* 'extended-late-spin)
+                    (begin
+                      (set! *drill-status* 'success)
+                      (set! *drill-successes* (+ *drill-successes* 1)))))
+               (else
+                (set! *drill-status* 'success)
+                (set! *drill-successes* (+ *drill-successes* 1)))))
+
+           ;; Continuous Cadence Rollover: If State 3 == State 1 (e.g. Punch Cadence),
+           ;; seamlessly start tracking the next punch in the chain!
+           (when (= *drill-state-1* *drill-state-3*)
+             (set! *t1* current-ticks)
+             (set! *t2* 0)
+             (set! *t3* 0)
+             (set! *p2-time* 0)
+             (set! *p3-time* 0)
+             (set! (-> self p2-captured) #f)
+             (set! (-> self p3-captured) #f)
+             (set! *drill-status* 'gap1-active)))
+
+          ;; State 1: Action Start
+          ((and (= s *drill-state-1*) (!= (-> self last-state) *drill-state-1*))
+           (set! *t1* current-ticks)
+           (set! *t2* 0)
+           (set! *t3* 0)
+           (set! *p2-time* 0)
+           (set! *p3-time* 0)
+           (set! (-> self p2-captured) #f)
+           (set! (-> self p3-captured) #f)
+           (set! *drill-status* 'gap1-active))
+
+          ;; State 2: First Cancel / Transition
+          ((and (or (= s *drill-state-2*)
+                    (and (or (= *drill-state-2* 'target-attack-uppercut) (= *drill-state-2* 'target-attack-uppercut-jump))
+                         (or (= s 'target-attack-uppercut) (= s 'target-attack-uppercut-jump)))
+                    (and (= *drill-state-2* 'target-hit-ground)
+                         (or (= s 'target-hit-ground) (= s 'target-stance) (= s 'target-walk))))
+                (!= (-> self last-state) s))
+           (when (= *drill-status* 'gap1-active)
+             (set! *t2* current-ticks)
+             (if (= *drill-state-3* 'none)
+                 (begin
+                   (set! *drill-status* 'success)
+                   (set! *drill-attempts* (+ *drill-attempts* 1))
+                   (set! *drill-successes* (+ *drill-successes* 1)))
+                 (set! *drill-status* 'gap2-active))
+             (let ((gap1-frames (/ (- *t2* *t1*) 5)))
+               (when (<= gap1-frames 40)
+                 (when (< gap1-frames *learned-gap1-min*) (set! *learned-gap1-min* gap1-frames))
+                 (when (> gap1-frames *learned-gap1-max*) (set! *learned-gap1-max* gap1-frames))))))
+
+          ;; Accidental Crouch Uppercut Error Guard
+          ((and (or (= s 'target-attack-uppercut) (= s 'target-attack-uppercut-jump))
+                (!= (-> self last-state) s)
+                (= *drill-status* 'gap1-active)
+                (not (or (= *drill-state-2* 'target-attack-uppercut)
+                         (= *drill-state-2* 'target-attack-uppercut-jump)
+                         (= *drill-state-3* 'target-attack-uppercut)
+                         (= *drill-state-3* 'target-attack-uppercut-jump))))
+           (set! *drill-status* 'eaten-uppercut)
+           (set! *drill-attempts* (+ *drill-attempts* 1)))
+
+          ;; Accidental Punch-Jump Error Guard
+          ((and (or (= s 'target-jump) (= s 'target-jump-forward))
+                (= (-> self last-state) 'target-running-attack)
+                (= *drill-status* 'gap1-active))
+           (set! *drill-status* 'eaten-punch-jump)
+           (set! *drill-attempts* (+ *drill-attempts* 1)))
+          )
+
+        ;; Timeout check for continuous punch cadence: if idle in stance for > 150 ticks (30 frames), reset to ready
+        (when (and (= *drill-state-1* *drill-state-3*)
+                   (= *drill-status* 'gap2-active)
+                   (> (- current-ticks *t2*) 150))
+          (set! *drill-status* 'ready))
+        (when (and (= *drill-status* 'gap1-active)
+                   (> (- current-ticks *t1*) 200))
+          (set! *drill-status* 'ready))
+        )
+
+      ;; 2. GROUND POUND JUMP EVALUATOR (Preset 6)
+      (when (= *drill-category* 'ground-pound)
+        (cond
+          ;; State 1: In Air Jump
+          ((and (or (= s 'target-jump) (= s 'target-jump-forward)) (!= (-> self last-state) s))
+           (set! *t1* current-ticks)
+           (set! *t2* 0)
+           (set! *t3* 0)
+           (set! (-> self ground-pound-flop) #f)
+           (set! *drill-status* 'gap1-active))
+
+          ;; State 2: Initiated Flop
+          ((and (= s 'target-flop) (!= (-> self last-state) s))
+           (set! *t2* current-ticks)
+           (set! (-> self ground-pound-flop) #t)
+           (set! *drill-status* 'gap2-active))
+
+          ;; State 3: Rebound High Jump on Ground Impact!
+          ((and (= s 'target-high-jump) (!= (-> self last-state) s) (-> self ground-pound-flop))
+           (set! *t3* current-ticks)
+           (set! (-> self ground-pound-flop) #f)
+           (set! *drill-status* 'success)
+           (set! *drill-attempts* (+ *drill-attempts* 1))
+           (set! *drill-successes* (+ *drill-successes* 1))
+           (let ((gap-flop (/ (- *t3* *t2*) 5)))
+             (when (< gap-flop *learned-gap2-min*) (set! *learned-gap2-min* gap-flop))
+             (when (> gap-flop *learned-gap2-max*) (set! *learned-gap2-max* gap-flop))))
+
+          ;; Missed Rebound: Landed and went into stance/fall without high jumping!
+          ((and (-> self ground-pound-flop)
+                (or (= s 'target-stance) (= s 'target-walk) (= s 'target-falling))
+                (= (-> self last-state) 'target-flop-hit-ground))
+           (set! (-> self ground-pound-flop) #f)
+           (set! *drill-status* 'missed-flop-jump)
+           (set! *drill-attempts* (+ *drill-attempts* 1)))
+          ))
+
+      ;; 3. SLOPE / LEDGE UPPERCUT CANCEL EVALUATOR (Preset 4)
+      (when (= *drill-category* 'slope-cancel)
+        (cond
+          ;; Action Start: Punch
+          ((and (= s 'target-running-attack) (!= (-> self last-state) 'target-running-attack))
+           (set! *t1* current-ticks)
+           (set! (-> self slope-cancelled) #f)
+           (set! *drill-status* 'gap1-active))
+
+          ;; Uppercut Launched
+          ((and (or (= s 'target-attack-uppercut) (= s 'target-attack-uppercut-jump))
+                (!= (-> self last-state) s))
+           (set! *t2* current-ticks)
+           (set! *drill-status* 'gap2-active))
+
+          ;; Collision Cancel Detected: Uppercut pops directly into target-stance with upward lift!
+          ((and (= s 'target-stance)
+                (or (= (-> self last-state) 'target-attack-uppercut)
+                    (= (-> self last-state) 'target-attack-uppercut-jump)
+                    (= (-> self last-state) 'target-hit-ground))
+                (> (-> *target* control transv y) 8000.0))
+           (set! (-> self slope-cancelled) #t)
+           (set! *drill-status* 'uppercut-cancelled-waiting-followup))
+
+          ;; Followup Execution: In aerial stance, hit Triangle (Goggles) or Circle (Standing Kick)
+          ((and (-> self slope-cancelled)
+                (or (= s 'target-look-around) (= s 'target-attack))
+                (!= (-> self last-state) s))
+           (set! (-> self slope-cancelled) #f)
+           (set! *drill-status* 'success)
+           (set! *drill-attempts* (+ *drill-attempts* 1))
+           (set! *drill-successes* (+ *drill-successes* 1)))
+
+          ;; Missed Followup: Cancelled but landed without doing an aerial action
+          ((and (-> self slope-cancelled)
+                (or (= s 'target-stance) (= s 'target-falling))
+                (<= (-> *target* control transv y) 0.0))
+           (set! (-> self slope-cancelled) #f)
+           (set! *drill-status* 'uppercut-cancel-no-followup)
+           (set! *drill-attempts* (+ *drill-attempts* 1)))
+          ))
+
+      ;; 4. DOUBLE JUMP APEX TIMING EVALUATOR (Preset 7)
+      (when (= *drill-category* 'apex)
+        (cond
+          ;; Entered Jump 1: begin tracking vertical speed
+          ((and (or (= s 'target-jump) (= s 'target-jump-forward)) (!= (-> self last-state) s))
+           (set! (-> self apex-eval-active) #t)
+           (set! (-> self apex-peak-tick) 0)
+           (set! *drill-status* 'gap1-active))
+
+          ;; Monitoring apex in air: record tick where vertical velocity crosses zero
+          ((and (-> self apex-eval-active) (or (= s 'target-jump) (= s 'target-jump-forward)))
+           (let ((vy (-> *target* control transv y)))
+             (when (and (<= vy 0.0) (= (-> self apex-peak-tick) 0))
+               (set! (-> self apex-peak-tick) current-ticks))))
+
+          ;; Entered Double Jump: measure frame offset from apex
+          ((and (= s 'target-double-jump) (!= (-> self last-state) s) (-> self apex-eval-active))
+           (set! (-> self apex-eval-active) #f)
+           (set! *drill-attempts* (+ *drill-attempts* 1))
+           (if (> (-> self apex-peak-tick) 0)
+               (let ((delta (/ (- current-ticks (-> self apex-peak-tick)) 5)))
+                 (set! *apex-delta-frames* delta)
+                 ;; Expanded window: -3 to +3 frames is successful apex
+                 (if (and (>= delta -3) (<= delta 3))
+                     (begin
+                       (set! *drill-status* 'success)
+                       (set! *drill-successes* (+ *drill-successes* 1)))
+                     (if (< delta -3)
+                         (set! *drill-status* 'apex-early)
+                         (set! *drill-status* 'apex-late))))
+               (set! *drill-status* 'apex-early)))
+
+          ;; Landed without double jumping
+          ((and (or (= s 'target-stance) (= s 'target-hit-ground) (= s 'target-walk))
+                (-> self apex-eval-active))
+           (set! (-> self apex-eval-active) #f)
+           (set! *drill-status* 'ready))
+          ))
+
+      ;; 5. GOGGLES DOUBLE-TAP EVALUATOR (Preset 8)
+      (when (= *drill-category* 'goggles)
+        (when (cpad-pressed? 0 triangle)
+          (cond
+            ((not (-> self goggles-active))
+             (set! (-> self goggles-t1) current-ticks)
+             (set! (-> self goggles-active) #t)
+             (set! *drill-status* 'gap1-active))
+            (else
+             (let ((lat (/ (- current-ticks (-> self goggles-t1)) 5)))
+               (set! (-> self goggles-active) #f)
+               (set! *goggles-latency-frames* lat)
+               (set! *drill-attempts* (+ *drill-attempts* 1))
+               (if (<= lat 15)
+                   (begin
+                     (set! *drill-status* 'success)
+                     (set! *drill-successes* (+ *drill-successes* 1)))
+                   (set! *drill-status* 'goggles-slow))))))
+        ;; Timeout if player stays in first-person mode
+        (when (and (-> self goggles-active) (> (- current-ticks (-> self goggles-t1)) 200))
+          (set! (-> self goggles-active) #f)
+          (set! *drill-status* 'goggles-timeout)
+          (set! *drill-attempts* (+ *drill-attempts* 1))))
+
+      ;; 6. FAST SWIMMING EVALUATOR (Preset 9)
+      (when (= *drill-category* 'swim)
+        (when (or (= s 'target-swim-walk) (= s 'target-swim-stance))
+          (set! *swim-current-speed* (vector-length (-> *target* control transv)))))
+
+      ;; 7. WATER HOPPING EVALUATOR (Preset 13)
+      (when (= *drill-category* 'water-hop)
+        (cond
+          ((and (or (= s 'target-jump) (= s 'target-jump-forward)) (!= (-> self last-state) s))
+           (set! *drill-status* 'gap1-active))
+          ((and (or (= s 'target-swim-stance) (= s 'target-swim-walk)) (!= (-> self last-state) s))
+           (set! *drill-status* 'water-sink)
+           (set! *drill-attempts* (+ *drill-attempts* 1)))
+          ((and (logtest? (-> *target* water flag) (water-flag touch-water))
+                (or (= s 'target-jump) (= s 'target-jump-forward))
+                (= (-> self last-state) s))
+           (set! *drill-status* 'success)
+           (set! *drill-attempts* (+ *drill-attempts* 1))
+           (set! *drill-successes* (+ *drill-successes* 1)))))
+
+      (set! (-> self last-state) s)
+      )
+    )
+
+  ;; Input Eaten Timeouts for chained drills only
+  (when (or (= *drill-category* 'chain) (= *drill-category* 'boosted) (= *drill-category* 'extended))
+    (when (and (-> self p2-captured) (= *t2* 0) (= *drill-status* 'gap1-active) (> (- current-ticks *p2-time*) 150))
+      (set! *drill-status* 'eaten-gap1)
+      (set! *drill-attempts* (+ *drill-attempts* 1)))
+    (when (and (-> self p3-captured) (= *t3* 0) (= *drill-status* 'gap2-active) (> (- current-ticks *p3-time*) 150))
+      (set! *drill-status* 'eaten-gap2)
+      (set! *drill-attempts* (+ *drill-attempts* 1))))
+  (none)
+  )
+
+(defun tempo-update-3d-cue ((self tempo-coach-process) (current-ticks int))
+  "3D world-space ledge detection & dynamic visual cues."
+  (when (and *debug-segment*
+             *target*
+             (-> *target* control)
+             (-> *target* state)
+             (!= (-> *target* state name) 'target-death)
+             (!= (-> *target* state name) 'target-continue)
+             (or (= *drill-category* 'boosted) (= *drill-category* 'extended)))
+    (let* ((cshape (-> *target* control))
+           (trans (-> cshape trans))
+           (forward (new 'stack-no-clear 'vector)))
+      ;; Calculate Jak's forward unit heading vector using dir-targ
+      (vector-z-quaternion! forward (-> cshape dir-targ))
+      (set! (-> forward y) 0.0)
+      (vector-normalize! forward 1.0)
+      
+      ;; Probe distance: shorter for point-blank lip (boosted), longer for slide-in (extended)
+      (let* ((on-surf? (logtest? (-> cshape status) (cshape-moving-flags onsurf)))
+             (probe-dist (if (= *drill-category* 'boosted) 4096.0 8192.0))
+             (probe-pos (vector+float*! (new-stack-vector0) trans forward probe-dist))
+             (drop-height (- (-> trans y) (-> cshape shadow-pos y)))
+             (time-since-surface (the int (- current-ticks (the-as int (-> cshape last-time-on-surface)))))
+             (frames-since-surface (/ time-since-surface 5)))
+        
+        (cond
+          ;; Case 1: In Coyote Ledge Window (Jak stepped off cliff, <= 12 frames)
+          ((and (not on-surf?) (< frames-since-surface 12))
+           (add-debug-sphere #t (bucket-id debug-no-zbuf) trans 1024.0 (new 'static 'rgba :r #xff :g #xd7 :b #x00 :a #x80))
+           (set! (-> self cue-color) (new 'static 'rgba :r #xff :g #xd7 :b #x00 :a #x80)))
+
+          ;; Case 2: At Ledge Lip (Sweet spot for Boosted - drop detected under Jak)
+          ((and on-surf? (= *drill-category* 'boosted) (> drop-height 2048.0))
+           (add-debug-sphere #t (bucket-id debug-no-zbuf) probe-pos 1200.0 (new 'static 'rgba :r #x00 :g #xff :b #x00 :a #x90))
+           (set! (-> self cue-color) (new 'static 'rgba :r #x00 :g #xff :b #x00 :a #x90)))
+
+          ;; Case 3: In Slide-In Runway (For Extended Uppercuts)
+          ((and on-surf? (= *drill-category* 'extended)
+                (or (= (-> *target* state name) 'target-running-attack)
+                    (= (-> *target* state name) 'target-walk)))
+           (add-debug-sphere #t (bucket-id debug-no-zbuf) probe-pos 1024.0 (new 'static 'rgba :r #x00 :g #xff :b #xff :a #x80))
+           (set! (-> self cue-color) (new 'static 'rgba :r #x00 :g #xff :b #xff :a #x80)))
+
+          ;; Case 4: Neutral Flat Ground
+          (else
+           (add-debug-sphere #t (bucket-id debug-no-zbuf) trans 600.0 (new 'static 'rgba :r #x50 :g #x80 :b #xff :a #x40))
+           (set! (-> self cue-color) (new 'static 'rgba :r #x50 :g #x80 :b #xff :a #x40)))
+          )
+        )
+      )
+    )
+  (none)
+  )
+
+(defun tempo-draw-hud ((self tempo-coach-process) (beat-idx int) (measure-beat int) (bouncer-pos int))
+  "On-screen crisp HUD rendering using bucket-id subtitle."
+  (when (not (paused?))
+    (with-dma-buffer-add-bucket ((buf (-> (current-frame) global-buf)) (bucket-id subtitle))
+      ;; 1. Top-Left: Drill & Preset Switch Controls
+      (draw-string-xy (string-format "Drill: ~S" *drill-title*) buf 10 8 (font-color yellow) (font-flags shadow kerning))
+      (draw-string-xy (string-format "Preset [~D/~D]  Switch: [L1]+[R1]+[Left/Right]" (-> *trainer-settings* active-preset-idx) (-> *drill-presets* length)) buf 10 18 (font-color default) (font-flags shadow kerning))
+      (cond
+        (*tempo-has-custom-spot*
+         (draw-string-xy "Practice Spot: [Custom Saved]  [L1]+[R1]+[Down Warp]" buf 10 28 (font-color flat-yellow) (font-flags shadow kerning)))
+        ((!= *drill-teleport-loc* "")
+         (draw-string-xy (string-format "Practice Spot: ~S  [L1]+[R1]+[Up Save | Down Warp]" *drill-teleport-loc*) buf 10 28 (font-color flat-yellow) (font-flags shadow kerning)))
+        (else
+         (draw-string-xy "Practice Spot: [L1]+[R1]+[Up to Save Spot | Down Warp]" buf 10 28 (font-color default) (font-flags shadow kerning))))
+
+      ;; 2. Top-Right: Diagnostic AI / Player Telemetry Overlay
+      (draw-string-xy (string-format "Clock:~D (d:~Df)" (-> self last-frame-ticks) (-> self frame-delta-frames))
+                      buf 502 8 (font-color white) (font-flags shadow kerning right))
+      (if (> (-> self last-input-tick) 0)
+          (draw-string-xy (string-format "Beat:~D In:~D" (-> self last-beat-tick) (-> self last-input-tick))
+                          buf 502 18 (font-color cyan) (font-flags shadow kerning right))
+          (draw-string-xy (string-format "Beat:~D In:---" (-> self last-beat-tick))
+                          buf 502 18 (font-color cyan) (font-flags shadow kerning right)))
+      (cond
+        ((= (-> self last-timing-delta) 999)
+         (draw-string-xy "Timing: WAITING" buf 502 28 (font-color default) (font-flags shadow kerning right)))
+        ((= (-> self last-timing-delta) 0)
+         (draw-string-xy "Timing: 0f PERFECT" buf 502 28 (font-color green) (font-flags shadow kerning right)))
+        ((> (-> self last-timing-delta) 0)
+         (draw-string-xy (string-format "Timing: +~Df LATE" (-> self last-timing-delta))
+                         buf 502 28 (font-color orange) (font-flags shadow kerning right)))
+        (else
+         (draw-string-xy (string-format "Timing: ~Df EARLY" (-> self last-timing-delta))
+                         buf 502 28 (font-color cyan) (font-flags shadow kerning right))))
+      (if (and *target* (-> *target* state))
+          (draw-string-xy (string-format "State: ~A" (-> *target* state name))
+                          buf 502 38 (font-color cyan) (font-flags shadow kerning right))
+          (draw-string-xy "State: OFFLINE"
+                          buf 502 38 (font-color red) (font-flags shadow kerning right)))
+      (if *target*
+          (draw-string-xy (string-format "Pos: ~m ~m ~m"
+                                         (-> *target* control trans x)
+                                         (-> *target* control trans y)
+                                         (-> *target* control trans z))
+                          buf 502 48 (font-color flat-yellow) (font-flags shadow kerning right))
+          (draw-string-xy "Pos: OFFLINE" buf 502 48 (font-color red) (font-flags shadow kerning right)))
+
+      ;; 3. Top-Center: Color-Coded Rhythmic Metronome
+      (cond
+        ((= *tempo-beats-per-measure* 3)
+         (cond
+           ((= measure-beat 0)
+            (draw-string-xy "[* 1 *]     ( 2 )     ( 3 )" buf 256 6 (font-color flat-yellow) (font-flags shadow kerning middle)))
+           ((= measure-beat 1)
+            (draw-string-xy "( 1 )     [* 2 *]     ( 3 )" buf 256 6 (font-color cyan) (font-flags shadow kerning middle)))
+           (else
+            (draw-string-xy "( 1 )     ( 2 )     [* 3 *]" buf 256 6 (font-color orange) (font-flags shadow kerning middle)))))
+        (else
+         (if (= measure-beat 0)
+             (draw-string-xy "[* 1 *]         ( 2 )" buf 256 6 (font-color flat-yellow) (font-flags shadow kerning middle))
+             (draw-string-xy "( 1 )         [* 2 *]" buf 256 6 (font-color cyan) (font-flags shadow kerning middle)))))
+
+      ;; Bouncer indicator track
+      (format (clear *pc-temp-string-1*) "|")
+      (dotimes (i 11)
+        (if (= i bouncer-pos)
+            (format *pc-temp-string-1* "*")
+            (format *pc-temp-string-1* " ")))
+      (format *pc-temp-string-1* "|  ~D BPM" *tempo-bpm*)
+      (draw-string-xy *pc-temp-string-1* buf 256 16 (font-color default) (font-flags shadow kerning middle))
+
+      ;; 4. Left-Side Performance Windows
+      (cond
+        ((or (= *drill-category* 'chain) (= *drill-category* 'boosted) (= *drill-category* 'extended) (= *drill-category* 'ground-pound) (= *drill-category* 'slope-cancel))
+         (if (= *learned-gap1-min* 999)
+             (draw-string-xy (string-format "Gap 1 (1->2): WAITING (Target: ~D f)" *drill-ideal-gap1*) buf 10 40 (font-color white) (font-flags shadow kerning))
+             (draw-string-xy (string-format "Gap 1 (1->2): ~D to ~D f (Target: ~D f)" *learned-gap1-min* *learned-gap1-max* *drill-ideal-gap1*) buf 10 40 (font-color white) (font-flags shadow kerning)))
+         (when (!= *drill-state-3* 'none)
+           (if (= *learned-gap2-min* 999)
+               (draw-string-xy (string-format "Gap 2 (2->3): WAITING (Target: ~D f)" *drill-ideal-gap2*) buf 10 50 (font-color white) (font-flags shadow kerning))
+               (draw-string-xy (string-format "Gap 2 (2->3): ~D to ~D f (Target: ~D f)" *learned-gap2-min* *learned-gap2-max* *drill-ideal-gap2*) buf 10 50 (font-color white) (font-flags shadow kerning)))))
+
+        ((= *drill-category* 'apex)
+         (draw-string-xy (string-format "Apex Offset: ~D frames (0 = True Peak)" *apex-delta-frames*) buf 10 40 (font-color white) (font-flags shadow kerning)))
+
+        ((= *drill-category* 'goggles)
+         (draw-string-xy (string-format "Goggles Double-Tap Latency: ~D frames (Goal: <= 15 f)" *goggles-latency-frames*) buf 10 40 (font-color white) (font-flags shadow kerning)))
+
+        ((= *drill-category* 'swim)
+         (draw-string-xy (string-format "Swim Speed: ~,,0f units/s  [~S]" *swim-current-speed* (tempo-get-swim-rating *swim-current-speed*)) buf 10 40 (font-color white) (font-flags shadow kerning)))
+
+        ((= *drill-category* 'water-hop)
+         (draw-string-xy "Water Hopping: Chain jumps over surface" buf 10 40 (font-color white) (font-flags shadow kerning)))
+        )
+
+      ;; Session Stats
+      (let ((accuracy 0))
+        (when (> *drill-attempts* 0)
+          (set! accuracy (/ (* *drill-successes* 100) *drill-attempts*)))
+        (draw-string-xy (string-format "Session: Attempts: ~D | Hits: ~D | Acc: ~D%" *drill-attempts* *drill-successes* accuracy) buf 10 62 (font-color white) (font-flags shadow kerning)))
+
+      ;; 5. Upper-Center: Prominent Real-Time Feedback Banner (Y=76 avoids any overlap with Left or Top elements)
+      (cond
+        ((= *drill-status* 'ready)
+         (draw-string-xy (string-format "Ready: Press ~S to start drill" (format-btn-name *drill-btn-1*)) buf 256 76 (font-color white) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'gap1-active)
+         (if (= *drill-btn-2* 'none)
+             (draw-string-xy (string-format "Punch 1 hit! Tap ~S on beat to chain..." (format-btn-name *drill-btn-3*)) buf 256 76 (font-color flat-yellow) (font-flags shadow kerning middle))
+             (draw-string-xy (string-format "Input 1 hit! Now tap ~S..." (format-btn-name *drill-btn-2*)) buf 256 76 (font-color flat-yellow) (font-flags shadow kerning middle))))
+        ((= *drill-status* 'gap2-active)
+         (draw-string-xy (string-format "Gap 1 hit! Now tap ~S..." (format-btn-name *drill-btn-3*)) buf 256 76 (font-color flat-yellow) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'success)
+         (draw-string-xy "*** PERFECT EXECUTION! ***" buf 256 76 (font-color green) (font-flags shadow kerning middle)))
+        ((or (= *drill-status* 'eaten-gap1) (= *drill-status* 'eaten-gap2))
+         (draw-string-xy "*** INPUT EATEN! Too fast into lockout ***" buf 256 76 (font-color red) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'boosted-early-spin)
+         (draw-string-xy "*** SPUN TOO EARLY! Delay Circle in mid-air for distance ***" buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'extended-late-spin)
+         (draw-string-xy "*** SPUN TOO LATE! Quick Circle (<= 21f) after X for height ***" buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'missed-flop-jump)
+         (draw-string-xy "*** MISSED JUMP! Tap X on flop ground contact ***" buf 256 76 (font-color red) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'apex-early)
+         (draw-string-xy "*** JUMPED EARLY! (Before zero-velocity apex) ***" buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'apex-late)
+         (draw-string-xy "*** JUMPED LATE! (Falling speed reduced height) ***" buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'goggles-slow)
+         (draw-string-xy (string-format "*** SLOW GOGGLES: ~D frames (Goal: <= 15f) ***" *goggles-latency-frames*) buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'goggles-timeout)
+         (draw-string-xy "*** GOGGLES TIMEOUT! Double-tap Triangle faster ***" buf 256 76 (font-color red) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'water-sink)
+         (draw-string-xy "*** SANK IN WATER! Tap X right before water impact ***" buf 256 76 (font-color red) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'uppercut-cancelled-waiting-followup)
+         (draw-string-xy "*** UPPERCUT CANCELLED! Now tap Triangle or Circle in air! ***" buf 256 76 (font-color green) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'uppercut-cancel-no-followup)
+         (draw-string-xy "*** CANCELLED BUT LANDED! Follow up with Triangle/Circle ***" buf 256 76 (font-color orange) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'eaten-uppercut)
+         (draw-string-xy "*** CROUCH UPPERCUT! Held button too early ***" buf 256 76 (font-color red) (font-flags shadow kerning middle)))
+        ((= *drill-status* 'eaten-punch-jump)
+         (draw-string-xy "*** PUNCH JUMP! Missed cancel input ***" buf 256 76 (font-color red) (font-flags shadow kerning middle))))
+
+      ;; 6. Bottom Area: Coaching Tips (Right-aligned at X=502 to guarantee zero overlap with speedruns mod at X=4..180)
+      (draw-string-xy (string-format "Tip: ~S" *drill-tip-line1*) buf 502 202 (font-color flat-yellow) (font-flags shadow kerning right))
+      (when (!= *drill-tip-line2* "")
+        (draw-string-xy (string-format "~S" *drill-tip-line2*) buf 502 212 (font-color flat-yellow) (font-flags shadow kerning right)))
+      )
+    )
+  (none)
+  )
+
+(defun tempo-update-sound ((self tempo-coach-process) (beat-idx int) (measure-beat int))
+  "Multi-tone rhythmic metronome sound tracker."
+  (when (!= beat-idx (-> self last-beat-idx))
+    (set! (-> self last-beat-idx) beat-idx)
+    (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume)))))
+      (cond
+        ((= measure-beat 0)
+         (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 1524 0 (sound-group sfx) #t))
+        ((= measure-beat 1)
+         (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 1024 0 (sound-group sfx) #t))
+        ((and (= measure-beat 2) (= *tempo-beats-per-measure* 3))
+         (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 700 0 (sound-group sfx) #t)))))
+  (none)
+  )
+
+(defun tempo-coach-update ((self tempo-coach-process))
+  "Execute one frame of coach simulation, evaluation, 3D visualization, and HUD."
+  (tempo-update-controls self)
+  (tempo-update-eco)
+
+  ;; Sync settings from pause menu sliders
+  (let ((slider-preset (the int (-> *trainer-settings* active-preset-float))))
+    (when (!= slider-preset (-> *trainer-settings* active-preset-idx))
+      (tempo-set-active-preset slider-preset)))
+  (set! *tempo-bpm* (max 1 (the int (-> *trainer-settings* target-bpm))))
+
+  (let* ((ticks-per-beat (max 1 (/ 18000 (max 1 *tempo-bpm*))))
+         (current-ticks (the int (current-time)))
+         (beat-idx (/ current-ticks ticks-per-beat))
+         (tick-in-beat (mod current-ticks ticks-per-beat))
+         (measure-beat (mod beat-idx *tempo-beats-per-measure*))
+         (phase (/ (the float tick-in-beat) (the float ticks-per-beat)))
+         (bouncer-pos (the int (* phase 10.0))))
+
+    ;; Frame delta tracking (engine clock)
+    (let ((delta-ticks (- current-ticks (-> self last-frame-ticks))))
+      (set! (-> self frame-delta-frames) (max 1 (/ delta-ticks 5)))
+      (set! (-> self last-frame-ticks) current-ticks))
+
+    ;; Metronome beat tick tracking
+    (when (!= beat-idx (-> self last-beat-idx))
+      (set! (-> self last-beat-tick) current-ticks))
+
+    (tempo-update-eval self current-ticks)
+    (tempo-update-3d-cue self current-ticks)
+    (tempo-draw-hud self beat-idx measure-beat bouncer-pos)
+    (tempo-update-sound self beat-idx measure-beat)
+    )
+  (none)
+  )
+
+;; -----------------------------------------------------------------------------
+;; 7. Main Process Loop (defstate tempo-coach-idle)
+;; -----------------------------------------------------------------------------
 (defstate tempo-coach-idle (tempo-coach-process)
-  ;; CRASH-PROOF & NATIVE: By using GOAL's 'behavior' form instead of 'lambda', 
-  ;; the compiler automatically and safely binds the 'self' symbol to the active process [Process and State, Method System].
   :code (behavior ()
-          ;; Initialize our process fields inside the process' heap instead of local stack frames [Process and State]
+          ;; Guarantee 1024-byte stack backup space
+          (stack-size-set! (-> self main-thread) 1024)
+          ;; Initialize process heap variables
           (set! (-> self last-beat-idx) -1)
           (set! (-> self last-state) 'none)
           (set! (-> self btn1-was-held) #f)
@@ -147,275 +1223,130 @@
           (set! (-> self p2-captured) #f)
           (set! (-> self p3-captured) #f)
           (set! (-> self beat-start-ticks) 0)
-          (set! (-> self played-beat-2) #f)
-          (set! (-> self played-beat-3) #f)
+          (set! (-> self goggles-t1) 0)
+          (set! (-> self goggles-active) #f)
+          (set! (-> self apex-peak-tick) 0)
+          (set! (-> self apex-eval-active) #f)
+          (set! (-> self ground-pound-flop) #f)
+          (set! (-> self slope-cancelled) #f)
+          (set! (-> self cue-color) (new 'static 'rgba :r #x00 :g #xff :b #x00 :a #x80))
+          (set! (-> self last-frame-ticks) (the int (current-time)))
+          (set! (-> self frame-delta-frames) 1)
+          (set! (-> self last-beat-tick) 0)
+          (set! (-> self last-input-tick) 0)
+          (set! (-> self last-timing-delta) 999)
+
           (loop
-            ; Check pause menu toggle & sync BPM from trainer settings if enabled 
+            ;; Check pause menu toggle
             (when (and *trainer-settings* (-> *trainer-settings* trainer-enabled?))
-              ; Pull the BPM from the pause menu slider (stored as float)
-              (set! *tempo-bpm* (max 1 (the int (-> *trainer-settings* target-bpm))))
-            ; Metronome Math & Frame Evaluation
-            (let* ((ticks-per-beat (max 1 (/ 18000 (max 1 *tempo-bpm*))))
-                   (current-ticks (the int (current-time)))
-                   (beat-idx (/ current-ticks ticks-per-beat))
-                   (tick-in-beat (mod current-ticks ticks-per-beat))
-                   (measure-beat (mod beat-idx *tempo-beats-per-measure*))
-                   
-                   ;; Bouncing Visual Metronome phase calculators [Standard library]
-                   (phase (/ (the float tick-in-beat) (the float ticks-per-beat)))
-                   (bouncer-pos (the int (* phase 14.0)))
-                   )
-              
-              ;; --- 1. TRACK PHYSICAL BUTTON TAP EDGES ---
-              (cond
-                ((cpad-hold-by-symbol? 0 *drill-btn-2*)
-                 (when (and (not (-> self btn2-was-held)) (> *t1* 0) (= *t2* 0) (not (-> self p2-captured)))
-                   (set! *p2-time* current-ticks)
-                   (set! (-> self p2-captured) #t)
-                   )
-                 (set! (-> self btn2-was-held) #t)
-                 )
-                (else
-                 (set! (-> self btn2-was-held) #f)
-                 )
-                )
-              
-              (cond
-                ((cpad-hold-by-symbol? 0 *drill-btn-3*)
-                 (when (and (not (-> self btn3-was-held)) (> *t2* 0) (= *t3* 0) (not (-> self p3-captured)))
-                   (set! *p3-time* current-ticks)
-                   (set! (-> self p3-captured) #t)
-                   )
-                 (set! (-> self btn3-was-held) #t)
-                 )
-                (else
-                 (set! (-> self btn3-was-held) #f)
-                 )
-              )
+              (tempo-coach-update self))
 
-              ;; --- 2. INTERCEPT STATE MACHINE TRANSITIONS ---
-              ;; CRASH-PROOF DOUBLE-GUARD: *target* and its *state* can temporarily be null/dead during level transitions! [Process and State]
-              (when (and *target* (-> *target* state))
-                (let ((s (-> *target* state name)))
-                  (cond
-                    ;; A. Target entered State 1 (Start lunge)
-                    ((and (= s *drill-state-1*) (!= (-> self last-state) *drill-state-1*))
-                     (set! *t1* current-ticks)
-                     (set! *t2* 0)
-                     (set! *t3* 0)
-                     (set! *p2-time* 0)
-                     (set! *p3-time* 0)
-                     (set! (-> self p2-captured) #f)
-                     (set! (-> self p3-captured) #f)
-                     (set! *drill-status* 'gap1-active)
-                     )
-                    
-                    ;; B. Target entered State 2 (Double-buffered for sub-frame transitions & landing offsets) [Process and State]
-                    ((and (or (= s *drill-state-2*)
-                              ;; Case 1: Double-buffered Uppercut/Aerial transitions
-                              (and (or (= *drill-state-2* 'target-attack-uppercut)
-                                       (= *drill-state-2* 'target-attack-uppercut-jump))
-                                   (or (= s 'target-attack-uppercut)
-                                       (= s 'target-attack-uppercut-jump)))
-                              ;; Case 2: Multi-buffered Landing states (L-Stick active vs static landing stance)
-                              (and (= *drill-state-2* 'target-hit-ground)
-                                   (or (= s 'target-hit-ground)
-                                       (= s 'target-stance)
-                                       (= s 'target-walk)))
-                              )
-                          (!= (-> self last-state) s))
-                     (when (= *drill-status* 'gap1-active)
-                       (set! *t2* current-ticks)
-                       (set! *drill-status* 'gap2-active)
-                       (let ((gap1-frames (/ (- *t2* *t1*) 5)))
-                         (when (< gap1-frames *learned-gap1-min*) (set! *learned-gap1-min* gap1-frames))
-                         (when (> gap1-frames *learned-gap1-max*) (set! *learned-gap1-max* gap1-frames))
-                         )
-                       )
-                     )
-                    
-                    ;; C. Target entered State 3 (Completed Trick)
-                    ((and (= s *drill-state-3*) (!= (-> self last-state) *drill-state-3*))
-                     (when (= *drill-status* 'gap2-active)
-                       (set! *t3* current-ticks)
-                       (set! *drill-status* 'success)
-                       (set! *drill-attempts* (+ *drill-attempts* 1))
-                       (set! *drill-successes* (+ *drill-successes* 1))
-                       (let ((gap2-frames (/ (- *t3* *t2*) 5)))
-                         (when (< gap2-frames *learned-gap2-min*) (set! *learned-gap2-min* gap2-frames))
-                         (when (> gap2-frames *learned-gap2-max*) (set! *learned-gap2-max* gap2-frames))
-                         )
-                       )
-                     )
-                    
-                    ;; D. Handle Crouch Uppercut error (Gated to disable if Uppercuts are part of the drill!) [Symbol Index]
-                    ((and (or (= s 'target-attack-uppercut) (= s 'target-attack-uppercut-jump)) 
-                          (!= (-> self last-state) s) 
-                          (= *drill-status* 'gap1-active)
-                          (not (or (= *drill-state-2* 'target-attack-uppercut)
-                                   (= *drill-state-2* 'target-attack-uppercut-jump)
-                                   (= *drill-state-3* 'target-attack-uppercut)
-                                   (= *drill-state-3* 'target-attack-uppercut-jump))))
-                     (set! *drill-status* 'eaten-uppercut)
-                     (set! *drill-attempts* (+ *drill-attempts* 1))
-                     )
-                    
-                    ;; E. Handle direct Punch Jump error
-                    ((and (or (= s 'target-jump) (= s 'target-jump-forward)) 
-                          (= (-> self last-state) 'target-running-attack) (= *drill-status* 'gap1-active))
-                     (set! *drill-status* 'eaten-punch-jump)
-                     (set! *drill-attempts* (+ *drill-attempts* 1))
-                     )
-                    )
-                  (set! (-> self last-state) s)
-                  )
-                )
-              
-              ;; F. Input Eaten Timeout checks
-              (when (and (-> self p2-captured) (= *t2* 0) (= *drill-status* 'gap1-active) (> (- current-ticks *p2-time*) 150))
-                (set! *drill-status* 'eaten-gap1)
-                (set! *drill-attempts* (+ *drill-attempts* 1))
-                )
-              (when (and (-> self p3-captured) (= *t3* 0) (= *drill-status* 'gap2-active) (> (- current-ticks *p3-time*) 150))
-                (set! *drill-status* 'eaten-gap2)
-                (set! *drill-attempts* (+ *drill-attempts* 1))
-                )
-
-              ;; --- 3. DRAW POLISHED TRAINING INTERFACE ---
-              (format *stdcon* "========================================~%")
-              (format *stdcon* "       ~6LOPENGAL SPEEDRUN COACH~0L         ~%")
-              (format *stdcon* "========================================~%")
-              (format *stdcon* " Active Drill: ~S~%" *drill-title*)
-              ;; CRASH-PROOF GUARD: Safely print Jak's State only if target and state pointers are valid! [Process and State]
-              (if (and *target* (-> *target* state))
-                  (format *stdcon* " Jak State:    ~8L~A~0L~%" (-> *target* state name))
-                  (format *stdcon* " Jak State:    ~3LOFFLINE~0L~%")
-                  )
-              (format *stdcon* "----------------------------------------~%")
-              
-              ;; THE BOUNCING VISUAL METRONOME LINE [Standard library]
-              (format *stdcon* " Rhythm Tick:  ~D / ~D  |" (+ measure-beat 1) *tempo-beats-per-measure*)
-              (dotimes (i 15)
-                (if (= i bouncer-pos)
-                    (format *stdcon* "~6L*~0L") ;; Green bouncing asterisk
-                    (format *stdcon* " ")
-                    )
-                )
-              (format *stdcon* "|~%")
-              (format *stdcon* "----------------------------------------~%")
-
-              ;; DISPLAY LEARNED TIMINGS AND CALCULATED BPM (With dynamic divide-by-zero guards) [Standard library]
-              (if (= *learned-gap1-min* 999)
-                  (format *stdcon* " Gap 1 Window: ~5LWAITING ON SUCCESSFUL EXECUTION~0L~%" )
-                  (let* ((safe-gap1 (if (<= *learned-gap1-min* 0) 1 *learned-gap1-min*))
-                         (calculated-bpm (/ 3600 safe-gap1)))
-                    (format *stdcon* " Gap 1 (1->2): ~6L~D to ~D frames~0L (BPM: ~6L~D~0L)~%" 
-                            *learned-gap1-min* *learned-gap1-max* calculated-bpm)
-                    )
-                  )
-              (if (= *learned-gap2-min* 999)
-                  (format *stdcon* " Gap 2 Window: ~5LWAITING ON SUCCESSFUL EXECUTION~0L~%" )
-                  (let* ((safe-gap2 (if (<= *learned-gap2-min* 0) 1 *learned-gap2-min*))
-                         (calculated-bpm-2 (/ 3600 safe-gap2)))
-                    (format *stdcon* " Gap 2 (2->3): ~6L~D to ~D frames~0L (BPM: ~6L~D~0L)~%" 
-                            *learned-gap2-min* *learned-gap2-max* calculated-bpm-2)
-                    )
-                  )
-              (format *stdcon* "----------------------------------------~%")
-              
-              ;; TIMING EVALUATION COACHING [Standard library]
-              (cond
-                ((= *drill-status* 'ready)
-                 (format *stdcon* " Status: ~5LREADY~0L - Press ~S to start~%" (format-btn-colored *drill-btn-1*))
-                 )
-                ((= *drill-status* 'gap1-active)
-                 (format *stdcon* " Status: First input hit! Tap ~S next...~%" (format-btn-colored *drill-btn-2*))
-                 )
-                ((= *drill-status* 'gap2-active)
-                 (format *stdcon* " Status: Gap 1 complete! Tap ~S next...~%" (format-btn-colored *drill-btn-3*))
-                 )
-                ((= *drill-status* 'success)
-                 (format *stdcon* " Outcome: ~6LSUCCESSFUL EXECUTION!~0L~%")
-                 (format *stdcon* " Spacing: Gap1: ~D frames | Gap2: ~D frames~%" 
-                         (/ (- *t2* *t1*) 5) (/ (- *t3* *t2*) 5))
-                 )
-                ((= *drill-status* 'eaten-gap1)
-                 (format *stdcon* " Outcome: ~3LINPUT EATEN!~0L~%")
-                 (format *stdcon* " Spacing: ~S was tapped at Frame ~D~%" 
-                         (format-btn-colored *drill-btn-2*) (/ (- *p2-time* *t1*) 5))
-                 (format *stdcon* " Coaching: Too fast! Input lockout active on early frames.~%")
-                 )
-                ((= *drill-status* 'eaten-gap2)
-                 (format *stdcon* " Outcome: ~3LCOMBO DROPPED!~0L~%")
-                 (format *stdcon* " Spacing: ~S was tapped at Frame ~D~%" 
-                         (format-btn-colored *drill-btn-3*) (/ (- *p3-time* *t2*) 5))
-                 (format *stdcon* " Coaching: You missed the state-cancel window.~%")
-                 )
-                ((= *drill-status* 'eaten-uppercut)
-                 (format *stdcon* " Outcome: ~3LACCIDENTAL UPPERCUT!~0L~%")
-                 (format *stdcon* " Coaching: You held ~S *before* pressing ~S.~%" 
-                         (format-btn-colored *drill-btn-2*) (format-btn-colored *drill-btn-1*))
-                 )
-                ((= *drill-status* 'eaten-punch-jump)
-                 (format *stdcon* " Outcome: ~3LPUNCH JUMP!~0L~%")
-                 (format *stdcon* " Coaching: ~S was skipped. Lunge cancel failed.~%" 
-                         (format-btn-colored *drill-btn-2*))
-                 )
-                )
-              
-              ;; SESSION STATISTICS [Standard library]
-              (format *stdcon* "----------------------------------------~%")
-              (let ((accuracy 0))
-                (when (> *drill-attempts* 0)
-                  (set! accuracy (/ (* *drill-successes* 100) *drill-attempts*))
-                  )
-                (format *stdcon* " Session: Attempts: ~D | Hits: ~D | Consistency: ~D%~%" 
-                        *drill-attempts* *drill-successes* accuracy)
-                )
-              (format *stdcon* "========================================~%")
-              
-              ;; --- 5. AUDIO SYNTH TRACKER ---
-              (when (!= beat-idx (-> self last-beat-idx))
-                (set! (-> self last-beat-idx) beat-idx)
-                (when (= measure-beat 0)
-                  (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume))))) 
-                  (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 1200 0 (sound-group sfx) #t))
-                  (set! (-> self beat-start-ticks) current-ticks)
-                  (set! (-> self played-beat-2) #f)
-                  (set! (-> self played-beat-3) #f)
-                  )
-                )
-              
-              (when (and (!= *learned-gap1-min* 999) (not (-> self played-beat-2)))
-                (let ((target-beat2-ticks (+ (-> self beat-start-ticks) (* *learned-gap1-min* 5))))
-                  (when (>= current-ticks target-beat2-ticks)
-                    (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume))))) 
-                    (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 1200 0 (sound-group sfx) #t))
-                    (set! (-> self played-beat-2) #t)
-                    )
-                  )
-                )
-              
-              (when (and (!= *learned-gap2-min* 999) (-> self played-beat-2) (not (-> self played-beat-3)))
-                (let ((target-beat3-ticks (+ (-> self beat-start-ticks) (* *learned-gap1-min* 5) (* *learned-gap2-min* 5))))
-                  (when (>= current-ticks target-beat3-ticks)
-                    (let ((vol-int (the int (* 1024.0 (-> *trainer-settings* metronome-volume))))) 
-                    (sound-play-by-name (static-sound-name "money-pickup") (new-sound-id) vol-int 1200 0 (sound-group sfx) #t))
-                    (set! (-> self played-beat-3) #t)
-                    )
-                  )
-                )
-              ) ; End of let
-            ) ; End of when (trainer-enabled?)
-            
-            ;; Suspend execution until the next frame [Process and State]
+            ;; Suspend execution to yield to the next engine frame
+            ;; Because tempo-coach-update has already returned, stack usage is minimal (< 32 bytes)!
             (suspend)
-            ) ; End Loop
-          ) ; End of behavior
-  ) ; End of defstate
+            )
+          )
+  )
 
-;; Helper functions to safely start and stop the process [Process and State, Type system]
+;; -----------------------------------------------------------------------------
+;; 7. Settings File I/O Methods
+;; -----------------------------------------------------------------------------
+(defmethod reset trainer-settings ((obj trainer-settings))
+  "Reset trainer options to default values."
+  (set! (-> obj version) TRAINER_SETTINGS_VERSION)
+  (set! (-> obj trainer-enabled?) #t)
+  (set! (-> obj active-preset-idx) 0)
+  (set! (-> obj active-preset-float) 0.0)
+  (set! (-> obj target-bpm) 120.0)
+  (set! (-> obj metronome-volume) 0.5)
+  (none)
+  )
+
+(defmethod new trainer-settings ((allocation symbol) (type-to-make type))
+  "Construct and automatically load trainer settings."
+  (let ((obj (object-new allocation type-to-make (the-as int (-> type-to-make size)))))
+    (reset obj)
+    (load-settings obj)
+    obj)
+  )
+
+(defmethod write-to-file trainer-settings ((obj trainer-settings) (filename string))
+  "Write settings to disk formatted as LISP expressions."
+  (if (not filename)
+      (return #f))
+  (let ((file (new 'stack 'file-stream filename 'write)))
+    (if (not (file-stream-valid? file))
+        (return #f))
+    (format file "(settings #x~X~%" (-> obj version))
+    (format file "  (trainer-enabled? ~A)~%" (-> obj trainer-enabled?))
+    (format file "  (active-preset-idx ~D)~%" (-> obj active-preset-idx))
+    (format file "  (active-preset-float ~F)~%" (-> obj active-preset-float))
+    (format file "  (target-bpm ~F)~%" (-> obj target-bpm))
+    (format file "  (metronome-volume ~F)~%" (-> obj metronome-volume))
+    (format file "  )~%")
+    (file-stream-close file)
+    )
+  (format 0 "[Trainer] Settings written to ~A~%" filename)
+  #t
+  )
+
+(defmethod commit-to-file trainer-settings ((obj trainer-settings))
+  "Save settings to the user's local Mods directory."
+  (format (clear *pc-temp-string-1*) "~S/Mods/trainer-settings.gc" *pc-settings-folder*)
+  (pc-mkdir-file-path *pc-temp-string-1*)
+  (write-to-file obj *pc-temp-string-1*)
+  (none)
+  )
+
+(defmethod read-from-file trainer-settings ((obj trainer-settings) (filename string))
+  "Parse settings file from disk."
+  (if (not filename)
+      (return #f))
+  (let ((file (new 'stack 'file-stream filename 'read)))
+    (when (not (file-stream-valid? file))
+      (return #f))
+    (with-settings-scope (file)
+      (case-str (file-stream-read-word file)
+        (("settings")
+         (file-stream-read-int file)
+         (dosettings (file)
+           (case-str *pc-temp-string*
+             (("trainer-enabled?") (set! (-> obj trainer-enabled?) (file-stream-read-symbol file)))
+             (("active-preset-idx") (set! (-> obj active-preset-idx) (file-stream-read-int file)))
+             (("active-preset-float") (set! (-> obj active-preset-float) (file-stream-read-float file)))
+             (("target-bpm") (set! (-> obj target-bpm) (file-stream-read-float file)))
+             (("metronome-volume") (set! (-> obj metronome-volume) (file-stream-read-float file)))
+             )
+           )
+         )
+        )
+      )
+    (file-stream-close file)
+    )
+  (format 0 "[Trainer] Settings loaded from ~A~%" filename)
+  #t
+  )
+
+(defmethod load-settings trainer-settings ((obj trainer-settings))
+  "Locate and load settings from disk if present."
+  (format (clear *pc-temp-string-1*) "~S/Mods/trainer-settings.gc" *pc-settings-folder*)
+  (cond
+    ((pc-filepath-exists? *pc-temp-string-1*)
+     (unless (read-from-file obj *pc-temp-string-1*)
+       (format 0 "[Trainer] Settings file invalid or corrupt, rewriting defaults!~%")
+       (reset obj)
+       (commit-to-file obj)))
+    (else
+     (reset obj)
+     (commit-to-file obj)))
+  0
+  )
+
+;; -----------------------------------------------------------------------------
+;; 8. Lifecycle Management & Initializers
+;; -----------------------------------------------------------------------------
 (defun tempo-stop ()
+  "Kill the coach background process."
   (kill-by-type tempo-coach-process *active-pool*)
   (set! *tempo-process* (the-as handle #f))
   (when *trainer-settings*
@@ -427,6 +1358,7 @@
 (defun-extern init-trainer-settings none)
 
 (defun tempo-start ()
+  "Start the coach background process."
   (cond
     ((not *nk-dead-pool*)
      (format 0 "[Tempo] Game not booted yet; skipping tempo-start.~%"))
@@ -435,112 +1367,21 @@
      (tempo-stop)
      (when *trainer-settings*
        (set! (-> *trainer-settings* trainer-enabled?) #t))
-     (set! *t1* 0)
-     (set! *t2* 0)
-     (set! *t3* 0)
-     (set! *p2-time* 0)
-     (set! *p3-time* 0)
-     (set! *learned-gap1-min* 999)
-     (set! *learned-gap1-max* 0)
-     (set! *learned-gap2-min* 999)
-     (set! *learned-gap2-max* 0)
-     (set! *drill-attempts* 0)
-     (set! *drill-successes* 0)
-     (set! *drill-status* 'ready)
-     (let ((proc (get-process *nk-dead-pool* tempo-coach-process 1024)))
+     ;; Initialize preset 0 by default
+     (tempo-set-active-preset (if *trainer-settings* (-> *trainer-settings* active-preset-idx) 0))
+     (let ((proc (get-process *nk-dead-pool* tempo-coach-process 4096)))
        (when proc
          (activate proc *active-pool* 'tempo *kernel-dram-stack*)
+         (stack-size-set! (-> proc main-thread) 1024)
          (run-now-in-process proc (lambda () (go tempo-coach-idle)))
          (set! *tempo-process* (process->handle proc))
          (format #t "GOAL-Tempo background process started!~%")
          )
-       )))
-  (none)
-  )
-
-  ;; Helper methods for trainer-settings [Method System | OpenGOAL, Checkpoint Randomizer | OpenGOAL]
-(defmethod reset trainer-settings ((obj trainer-settings))
-"Reset trainer options to default values."
-  (set! (-> obj version) TRAINER_SETTINGS_VERSION)
-  (set! (-> obj trainer-enabled?) #t)
-  (set! (-> obj active-preset-idx) 0) ;; Default: PRJ Drill
-  (set! (-> obj target-bpm) 120.0) ;; Default: 120 BPM
-  (set! (-> obj metronome-volume) 0.5) ;; Default: 100% Volume
-  (none)
-  )
-
-(defmethod new trainer-settings ((allocation symbol) (type-to-make type)) 
-"Construct and automatically load trainer settings." 
-(let ((obj (object-new allocation type-to-make (the-as int (-> type-to-make size))))) 
-  (reset obj) 
-  (load-settings obj) 
-  obj) 
-)
-
-(defmethod write-to-file trainer-settings ((obj trainer-settings) (filename string)) 
-"Write settings to disk formatted as LISP expressions."
-(if (not filename)
-  (return #f))
-(let ((file (new 'stack 'file-stream filename 'write)))
-  (if (not (file-stream-valid? file))
-    (return #f))
-  (format file "(settings #x~X~%" (-> obj version))
-  (format file " (trainer-enabled? ~A)~%" (-> obj trainer-enabled?))
-  (format file " (active-preset-idx ~D)~%" (-> obj active-preset-idx))
-  (format file " (target-bpm ~F)~%" (-> obj target-bpm))
-  (format file " (metronome-volume ~F)~%" (-> obj metronome-volume))
-  (format file " )~%")
-  (file-stream-close file)
-  )
-(format 0 "[Trainer] Settings written to ~A~%" filename)
-#t
-)
-
-(defmethod commit-to-file trainer-settings ((obj trainer-settings))
-  "Save settings to the user's local Mods directory."
-  (format (clear *pc-temp-string-1*) "~S/Mods/trainer-settings.gc" *pc-settings-folder*) ;; C:\Users\{USER}\AppData\Roaming\OpenGOAL\jak1\settings\Mods\
-  (pc-mkdir-file-path *pc-temp-string-1*)
-  (write-to-file obj *pc-temp-string-1*)
-  (none)
-)
-
-(defmethod read-from-file trainer-settings ((obj trainer-settings) (filename string))
-  "Parse settings file from disk."
-  (if (not filename)
-    (return #f))
-  (let ((file (new 'stack 'file-stream filename 'read)))
-    (when (not (file-stream-valid? file))
-      (return #f))
-    (with-settings-scope (file)
-      (case-str (file-stream-read-word file)
-        (("settings")
-        (file-stream-read-int file) ;; Skip version check for now
-        (dosettings (file)
-          (case-str *pc-temp-string-1*
-            (("trainer-enabled?") (set! (-> obj trainer-enabled?) (file-stream-read-symbol file)))
-            (("active-preset-idx") (set! (-> obj active-preset-idx) (file-stream-read-int file)))
-            (("target-bpm") (set! (-> obj target-bpm) (file-stream-read-float file)))
-            (("metronome-volume") (set! (-> obj metronome-volume) (file-stream-read-float file)))
-          )
-        )
-      )
+       )
+     )
     )
+  (none)
   )
-  (file-stream-close file)
-  )
-  (format 0 "[Trainer] Settings loaded from ~A~%" filename)
-  #t 
-  )
-
-(defmethod load-settings trainer-settings ((obj trainer-settings))
-  "Locate and load settings from disk if present."
-  (format (clear *pc-temp-string-1*) "~S/Mods/trainer-settings.gc" *pc-settings-folder*)
-  (if (pc-filepath-exists? *pc-temp-string-1*)
-    (unless (read-from-file obj *pc-temp-string-1*)
-      (reset obj))
-    (reset obj))
-  0
-)
 
 (defun tempo-on-toggle ((val object))
   "Callback for the ENABLE TRAINER pause menu toggle."
@@ -548,10 +1389,11 @@
     (when *trainer-settings*
       (set! (-> *trainer-settings* trainer-enabled?) enabled?))
     (if enabled?
-      (when (not (handle->process *tempo-process*))
-        (tempo-start))
-      (tempo-stop)))
-  (none))
+        (when (not (handle->process *tempo-process*))
+          (tempo-start))
+        (tempo-stop)))
+  (none)
+  )
 
 (defun init-trainer-settings ()
   "Instantiate *trainer-settings* if needed and bind pause menu pointers."
@@ -561,8 +1403,11 @@
     (when *trainer-settings*
       (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *trainer-settings* trainer-enabled?))
       (set! (-> *rhythm-coach-options* 0 on-change) tempo-on-toggle)
-      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm))
-      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *trainer-settings* metronome-volume))))
-  (none))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* active-preset-float))
+      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *trainer-settings* target-bpm))
+      (set! (-> *rhythm-coach-options* 3 value-to-modify) (&-> *trainer-settings* metronome-volume))))
+  (none)
+  )
 
+;; Automatically initialize when file is loaded
 (init-trainer-settings)

@@ -111,6 +111,7 @@
   ((version               uint64)
    (trainer-enabled?      symbol)
    (active-preset-idx     int32)
+   (active-preset-float   float)
    (target-bpm            float)
    (metronome-volume      float))
    (:methods
@@ -1211,7 +1212,8 @@
        'boxed-array
        :type
        game-option
-       (new 'static 'game-option :option-type (game-option-type on-off) :name (text-id trainer-enabled) :scale #t) ; Parameters are for min and max BPM values for the slider
+       (new 'static 'game-option :option-type (game-option-type on-off) :name (text-id trainer-enabled) :scale #t)
+       (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-preset) :scale #t :param1 0.0 :param2 13.0 :slider-step-size 1.0)
        (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-bpm) :scale #t :param1 60.0 :param2 250.0 :slider-step-size 1.0)
        (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-volume) :scale #t :param1 0.0 :param2 1.0 :slider-step-size 0.05 :slider-show-decimal? #t)
        (new 'static 'game-option :option-type (game-option-type button) :name (text-id back) :scale #t)
@@ -2403,12 +2405,14 @@
   (cond
     (*trainer-settings*
       (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *trainer-settings* trainer-enabled?))
-      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm))
-      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *trainer-settings* metronome-volume)))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* active-preset-float))
+      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *trainer-settings* target-bpm))
+      (set! (-> *rhythm-coach-options* 3 value-to-modify) (&-> *trainer-settings* metronome-volume)))
     (else
       (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *progress-carousell* symbol-backup))
       (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *progress-carousell* int-backup))
-      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *progress-carousell* int-backup))))
+      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *progress-carousell* int-backup))
+      (set! (-> *rhythm-coach-options* 3 value-to-modify) (&-> *progress-carousell* int-backup))))
 
 
   (dotimes (i (1- (-> *cheats* length)))
@@ -2980,6 +2984,8 @@
                   )
                 )
                 (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*))
                ;; other behaviors are hardcoded elsewhere because screw you.
                )
               ((= (-> options (-> obj option-index) option-type) (game-option-type button-music))
@@ -3009,7 +3015,9 @@
                (cpad-clear! 0 circle)
                (sound-play "cursor-options")
                (set! (-> obj next-display-state) (progress-screen invalid))
-               (commit-to-file *pc-settings*))
+               (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*)))
               ;; TODO - might be able to simplify this with the new on-change func
               ((= (-> options (-> obj option-index) option-type) (game-option-type controller))
                (let ((controller-id (the int (-> options (-> obj option-index) param1))))
@@ -3019,7 +3027,9 @@
                (cpad-clear! 0 circle)
                (sound-play "cursor-options")
                (set! (-> obj next-display-state) (progress-screen invalid))
-               (commit-to-file *pc-settings*))
+               (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*)))
               ((= (-> options (-> obj option-index) option-type) (game-option-type monitor))
                ;; monitor button
                (let ((monitor (the int (-> options (-> obj option-index) param1)))) (pc-set-display-id! monitor))
@@ -3027,7 +3037,9 @@
                (cpad-clear! 0 circle)
                (sound-play "cursor-options")
                (set! (-> obj next-display-state) (progress-screen invalid))
-               (commit-to-file *pc-settings*))
+               (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*)))
               ((= (-> options (-> obj option-index) option-type) (game-option-type aspect-new))
                ;; aspect ratio button.
                (let ((newx (the int (-> options (-> obj option-index) param1)))
@@ -3056,6 +3068,8 @@
                (cpad-clear! 0 circle)
                (sound-play "cursor-options")
                (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*))
                (set! (-> obj next-display-state) (progress-screen invalid)))
               ((and (= (-> options (-> obj option-index) option-type) (game-option-type cheat-toggle))
                     (not (logtest? (-> *pc-settings* cheats-known) (ash 1 (the int (-> options (-> obj option-index) param1))))))
@@ -3221,7 +3235,9 @@
             ;; if the option has a `on-confirm` function, run it
             (when (nonzero? (-> options (-> obj option-index) on-confirm))
               ((-> options (-> obj option-index) on-confirm)))
-            (commit-to-file *pc-settings*)))))))
+            (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*))))))))
   (none))
 
 (defmethod respond-memcard ((obj progress))
@@ -3383,6 +3399,8 @@
              ((-> *progress-state* yes-no-choice)
               (sound-play "start-options")
               (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*))
               (sound-volume-off)
               (kernel-shutdown))
              (else (sound-play "cursor-options") (set! (-> obj next-display-state) (progress-screen invalid)))))
@@ -4085,6 +4103,8 @@
         (apply-settings *setting-control*)
         (progress-reset-music-parms)
         (commit-to-file *pc-settings*)
+        (when *trainer-settings*
+          (commit-to-file *trainer-settings*))
         (set! (-> self particles 3 init-pos x) -320.0)
         (set! (-> self particles 4 init-pos x) -320.0)
         (set! (-> self particles 32 init-pos x) -320.0)
