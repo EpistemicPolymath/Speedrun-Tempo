@@ -99,6 +99,17 @@
        (when (not *progress-process*)
          (activate-progress *dproc* (progress-screen speedrun-options))
          (if (not *progress-process*) (set-master-mode 'game))))
+      ((and PC_PORT
+            (or (= new-mode 'pause) (= new-mode 'progress))
+            (cpad-hold? 0 l2)
+            (cpad-hold? 0 r2))
+       ;; L2 + R2 + Start opens Rhythm Coach menu directly
+       (set! *master-mode* 'progress)
+       (if *debug-segment* (menu-respond-to-pause))
+       (logclear! (-> *setting-control* default process-mask) (process-mask menu))
+       (when (not *progress-process*)
+         (activate-progress *dproc* (progress-screen rhythm-coach))
+         (if (not *progress-process*) (set-master-mode 'game))))
       (else
        ;; vanilla logic
        (set! *master-mode* new-mode)

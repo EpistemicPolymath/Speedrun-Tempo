@@ -141,6 +141,8 @@
      (hub3-options)
      (hub4-options)
      (skip-options)
+
+     (rhythm-coach)
      ;; the last one!
      (max))
    (defenum game-option-type

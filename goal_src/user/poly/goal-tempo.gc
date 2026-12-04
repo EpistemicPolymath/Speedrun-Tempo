@@ -22,7 +22,7 @@
    ((version             uint64)
    (trainer-enabled?     symbol) ;; #t or #f toggle
    (active-preset-idx    int32) ;; 0 = PRJ, 1 = Ledge Boost, 2 = Extended, etc.
-   (target-bpm           int32) ;; Target tempo for metronome
+   (target-bpm           float) ;; Target tempo for metronome (float to match progress-pc slider)
    (metronome-volume     float) ;; Audio volume (0.0 to 1.0)
    )
   (:methods ;; Declarations for I/O operations (file reading, file writing, memory resetting, and disk committing)
@@ -150,7 +150,12 @@
           (set! (-> self played-beat-2) #f)
           (set! (-> self played-beat-3) #f)
           (loop
-            (let* ((ticks-per-beat (/ 18000 *tempo-bpm*))
+            ; Check pause menu toggle & sync BPM from trainer settings if enabled 
+            (when (and *trainer-settings* (-> *trainer-settings* trainer-enabled?))
+              ; Pull the BPM from the pause menu slider (stored as float)
+              (set! *tempo-bpm* (max 1 (the int (-> *trainer-settings* target-bpm))))
+            ; Metronome Math & Frame Evaluation
+            (let* ((ticks-per-beat (max 1 (/ 18000 (max 1 *tempo-bpm*))))
                    (current-ticks (the int (current-time)))
                    (beat-idx (/ current-ticks ticks-per-beat))
                    (tick-in-beat (mod current-ticks ticks-per-beat))
@@ -397,44 +402,56 @@
                     )
                   )
                 )
-              )
+              ) ; End of let
+            ) ; End of when (trainer-enabled?)
             
             ;; Suspend execution until the next frame [Process and State]
             (suspend)
-            )
-          )
-  )
+            ) ; End Loop
+          ) ; End of behavior
+  ) ; End of defstate
 
 ;; Helper functions to safely start and stop the process [Process and State, Type system]
 (defun tempo-stop ()
   (kill-by-type tempo-coach-process *active-pool*)
   (set! *tempo-process* (the-as handle #f))
+  (when *trainer-settings*
+    (set! (-> *trainer-settings* trainer-enabled?) #f))
   (format #t "GOAL-Tempo background process stopped cleanly.~%")
   (none)
   )
 
+(defun-extern init-trainer-settings none)
+
 (defun tempo-start ()
-  (tempo-stop)
-  (set! *t1* 0)
-  (set! *t2* 0)
-  (set! *t3* 0)
-  (set! *p2-time* 0)
-  (set! *p3-time* 0)
-  (set! *learned-gap1-min* 999)
-  (set! *learned-gap1-max* 0)
-  (set! *learned-gap2-min* 999)
-  (set! *learned-gap2-max* 0)
-  (set! *drill-attempts* 0)
-  (set! *drill-successes* 0)
-  (set! *drill-status* 'ready)
-  (let ((proc (get-process *nk-dead-pool* tempo-coach-process 1024)))
-    (when proc
-      (activate proc *active-pool* 'tempo *kernel-dram-stack*)
-      (run-now-in-process proc (lambda () (go tempo-coach-idle)))
-      (set! *tempo-process* (process->handle proc))
-      (format #t "GOAL-Tempo background process started!~%")
-      )
-    )
+  (cond
+    ((not *nk-dead-pool*)
+     (format 0 "[Tempo] Game not booted yet; skipping tempo-start.~%"))
+    (else
+     (init-trainer-settings)
+     (tempo-stop)
+     (when *trainer-settings*
+       (set! (-> *trainer-settings* trainer-enabled?) #t))
+     (set! *t1* 0)
+     (set! *t2* 0)
+     (set! *t3* 0)
+     (set! *p2-time* 0)
+     (set! *p3-time* 0)
+     (set! *learned-gap1-min* 999)
+     (set! *learned-gap1-max* 0)
+     (set! *learned-gap2-min* 999)
+     (set! *learned-gap2-max* 0)
+     (set! *drill-attempts* 0)
+     (set! *drill-successes* 0)
+     (set! *drill-status* 'ready)
+     (let ((proc (get-process *nk-dead-pool* tempo-coach-process 1024)))
+       (when proc
+         (activate proc *active-pool* 'tempo *kernel-dram-stack*)
+         (run-now-in-process proc (lambda () (go tempo-coach-idle)))
+         (set! *tempo-process* (process->handle proc))
+         (format #t "GOAL-Tempo background process started!~%")
+         )
+       )))
   (none)
   )
 
@@ -444,7 +461,7 @@
   (set! (-> obj version) TRAINER_SETTINGS_VERSION)
   (set! (-> obj trainer-enabled?) #t)
   (set! (-> obj active-preset-idx) 0) ;; Default: PRJ Drill
-  (set! (-> obj target-bpm) 120) ;; Default: 120 BPM
+  (set! (-> obj target-bpm) 120.0) ;; Default: 120 BPM
   (set! (-> obj metronome-volume) 0.5) ;; Default: 100% Volume
   (none)
   )
@@ -467,7 +484,7 @@
   (format file "(settings #x~X~%" (-> obj version))
   (format file " (trainer-enabled? ~A)~%" (-> obj trainer-enabled?))
   (format file " (active-preset-idx ~D)~%" (-> obj active-preset-idx))
-  (format file " (target-bpm ~D)~%" (-> obj target-bpm))
+  (format file " (target-bpm ~F)~%" (-> obj target-bpm))
   (format file " (metronome-volume ~F)~%" (-> obj metronome-volume))
   (format file " )~%")
   (file-stream-close file)
@@ -499,7 +516,7 @@
           (case-str *pc-temp-string-1*
             (("trainer-enabled?") (set! (-> obj trainer-enabled?) (file-stream-read-symbol file)))
             (("active-preset-idx") (set! (-> obj active-preset-idx) (file-stream-read-int file)))
-            (("target-bpm") (set! (-> obj target-bpm) (file-stream-read-int file)))
+            (("target-bpm") (set! (-> obj target-bpm) (file-stream-read-float file)))
             (("metronome-volume") (set! (-> obj metronome-volume) (file-stream-read-float file)))
           )
         )
@@ -521,3 +538,27 @@
     (reset obj))
   0
 )
+
+(defun tempo-on-toggle ((val object))
+  "Callback for the ENABLE TRAINER pause menu toggle."
+  (let ((enabled? (the-as symbol val)))
+    (when *trainer-settings*
+      (set! (-> *trainer-settings* trainer-enabled?) enabled?))
+    (if enabled?
+      (when (not (handle->process *tempo-process*))
+        (tempo-start))
+      (tempo-stop)))
+  (none))
+
+(defun init-trainer-settings ()
+  "Instantiate *trainer-settings* if needed and bind pause menu pointers."
+  (when (and *rhythm-coach-options* *pc-settings-folder*)
+    (when (not *trainer-settings*)
+      (set! *trainer-settings* (new 'global 'trainer-settings)))
+    (when *trainer-settings*
+      (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *trainer-settings* trainer-enabled?))
+      (set! (-> *rhythm-coach-options* 0 on-change) tempo-on-toggle)
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm))))
+  (none))
+
+(init-trainer-settings)

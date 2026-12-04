@@ -106,6 +106,25 @@
 ;; pad remap stuff
 (define *progress-pad-timeout* (the-as time-frame 0)) ;; timeout for remap buttons
 
+;; Declare trainer-settings type & global variable for progress-pc.gc 
+(deftype trainer-settings (basic)
+  ((version               uint64)
+   (trainer-enabled?      symbol)
+   (active-preset-idx     int32)
+   (target-bpm            float)
+   (metronome-volume      float))
+   (:methods
+   (new (symbol type) _type_)
+   (reset (_type_) none)
+   (read-from-file (_type_ string) symbol)
+   (commit-to-file (_type_) none)
+   (write-to-file (_type_ string) symbol)
+   (load-settings (_type_) int)
+   )
+)  
+
+(define-extern *trainer-settings* trainer-settings)
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;  MENU OPTIONS
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -158,6 +177,13 @@
             :name (text-id disable-auto-save)
             :scale #t
             :param3 (game-option-menu memcard-disable-auto-save))
+            ; Rhythm Coach option added to main menu
+      (new 'static
+            'game-option
+            :option-type (game-option-type menu)
+            :name (text-id rhythm-coach)
+            :scale #t
+            :param3 (game-option-menu rhythm-coach))
        (new 'static
             'game-option
             :option-type (game-option-type menu)
@@ -214,6 +240,13 @@
             :name (text-id disable-auto-save)
             :scale #t
             :param3 (game-option-menu memcard-disable-auto-save))
+            ; Rhythm Coach option added to main menu secrets
+      (new 'static
+            'game-option
+            :option-type (game-option-type menu)
+            :name (text-id rhythm-coach)
+            :scale #t
+            :param3 (game-option-menu rhythm-coach))
        (new 'static
             'game-option
             :option-type (game-option-type menu)
@@ -1170,6 +1203,16 @@
        (new 'static 'game-option :option-type (game-option-type button-music) :name (text-id finalboss-level-name) :scale #t)
        (new 'static 'game-option :option-type (game-option-type button-music) :name (text-id credits) :scale #t)
        (new 'static 'game-option :option-type (game-option-type button-music) :name (text-id danger-mus) :scale #t)
+       (new 'static 'game-option :option-type (game-option-type button) :name (text-id back) :scale #t)))
+
+; Rhythm Coach Options Boxed Array
+(define *rhythm-coach-options*
+  (new 'static
+       'boxed-array
+       :type
+       game-option
+       (new 'static 'game-option :option-type (game-option-type on-off) :name (text-id trainer-enabled) :scale #t) ; Parameters are for min and max BPM values for the slider
+       (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-bpm) :scale #t :param1 60.0 :param2 250.0 :slider-step-size 1.0)
        (new 'static 'game-option :option-type (game-option-type button) :name (text-id back) :scale #t)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2349,6 +2392,21 @@
   (set! (-> *sound-options-pc* 0 value-to-modify) (&-> *pc-settings* memcard-volume-sfx))
   (set! (-> *sound-options-pc* 1 value-to-modify) (&-> *pc-settings* memcard-volume-music))
   (set! (-> *sound-options-pc* 2 value-to-modify) (&-> *pc-settings* memcard-volume-dialog))
+
+;; --- Rhythm Coach Screen Remap & Pointer Bindings ---
+;; Remap the screen ID to our options array
+(set! (-> *options-remap* (progress-screen rhythm-coach)) *rhythm-coach-options*)
+
+;; Bind memory pointers to the rhythm coach options (with safe fallback if goal-tempo.gc isn't loaded yet)
+  (cond
+    (*trainer-settings*
+      (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *trainer-settings* trainer-enabled?))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm)))
+    (else
+      (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *progress-carousell* symbol-backup))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *progress-carousell* int-backup))))
+
+
   (dotimes (i (1- (-> *cheats* length)))
     (set! (-> *cheats* i value-to-modify) (&-> *progress-carousell* symbol-backup)))
   ;(set! (-> *sound-options-pc* 3 value-to-modify) (&-> *pc-settings* music-fadein?))
@@ -3369,6 +3427,16 @@
                 (the float (if (and draw-arrows draw-next) (- 195 (-> *progress-process* 0 left-x-offset)) -320))))
         ;; cheating a bit and putting some screen-specific code here. it's not a big deal.
         (case (-> obj display-state)
+        ; Custom text for the rhythm coach
+          (((progress-screen rhythm-coach))
+          (set-color! font (font-color default))
+           (set-origin! font (- 17 (-> obj left-x-offset)) 14)
+           (set-scale! font (* 0.6 (-> obj transition-percentage-invert)))
+           (print-game-text (lookup-text! *common-text* (text-id rhythm-coach) #f)
+                            font
+                            #f
+                            (the int (* 128.0 (-> obj transition-percentage-invert)))
+                            22))
           (((progress-screen music-player))
            (set-color! font (font-color default))
            (set-origin! font (- 17 (-> obj left-x-offset)) 14)
@@ -3855,6 +3923,8 @@
           (progress-screen secrets)
           (progress-screen cheats)
           (progress-screen monitor)
+          ; Ensures rhythm coach is drawn on top of the options screen, but below the options themselves.
+          (progress-screen rhythm-coach)
           )
          (hide-progress-icons)
          (draw-options self 115 25 0.82)
