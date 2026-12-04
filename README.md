@@ -1,220 +1,185 @@
 # OpenGOAL Speedrun Practice Mod & Rhythm Coach (`goal-tempo`)
 
-An all-in-one, elite training environment for Jak and Daxter speedrunning, built on top of the community's **OG-Speedrun-Practice Mod** [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub] and expanded with a native, real-time input timing evaluator and auditory metronome [GOAL-Tempo Repository | GitHub].
+An all-in-one training environment for *Jak and Daxter: The Precursor Legacy* speedrunning, built on top of the community's **OG-Speedrun-Practice Mod** and expanded with a native, real-time 14-drill input timing evaluator, auditory/visual metronome, pause menu integration, and 3D practice warps (`goal-tempo`).
 
-This project operates deep within Naughty Dog's custom game kernel and virtual machine heap, leveraging native symbols, cooperative multitasking threads, and index-based font overrides [Process and State | OpenGOAL, Type system | OpenGOAL, Font Color Tables | OpenGOAL].
+This project operates directly inside Naughty Dog's custom game kernel and virtual machine heap, leveraging native symbols, cooperative multitasking threads, pause menu overrides, and index-based font color tables.
 
-I built this ReadMe and tool by gathering all relevant sources, putting them in Gemini Notebook, and having back and forth discussions with the sources as shared contextual data. I hope to continue to expand this mod as I learn more about OpenGOAL and how it works. My dream was to create a metronome trainer and upon using the OG Speedrun Mod I realized they would work perfectly together. I will keep expanding this project as I continue to learn more.
+---
+
+## 🧠 Development & Learning Workflow
+
+This mod is developed with a **learning-first, source-grounded workflow**:
+* **Primary Workbench — Gemini Notebook:** All OpenGOAL engine documentation, `jak-project` source files, and speedrunning movement tech tutorials were gathered and organized into a dedicated **Gemini Notebook** knowledge base. Gemini Notebook serves as the primary partner for understanding how GOAL types, processes, sound RPCs, and menu systems work under the hood, connecting every code change directly back to the official OpenGOAL references and speedrunning tutorials.
+* **Experimentation — Antigravity:** Briefly experimented with Antigravity for rapid multi-file iteration (such as scaling up to 14 drill presets, `main.gc` shortcut hooks, and 3D practice warps), before refocusing on Gemini Notebook for a more direct, hands-on learning process rather than pure "vibe coding."
 
 ---
 
 ## 🗺️ Table of Contents
-- [OpenGOAL Speedrun Practice Mod \& Rhythm Coach (`goal-tempo`)](#opengoal-speedrun-practice-mod--rhythm-coach-goal-tempo)
-  - [🗺️ Table of Contents](#️-table-of-contents)
-  - [🎮 Section 1: Speedrun Practice Mod Controls](#-section-1-speedrun-practice-mod-controls)
-  - [🚀 Section 2: Rhythm Coach \& Metronome Architecture (`goal-tempo`)](#-section-2-rhythm-coach--metronome-architecture-goal-tempo)
-    - [1. Heap-Allocated Process State](#1-heap-allocated-process-state)
-    - [2. Context-Aware Double \& Multi-Buffering](#2-context-aware-double--multi-buffering)
-    - [3. Dual-Feedback Metronome](#3-dual-feedback-metronome)
-  - [🎨 Section 3: Authentic HUD Controller Mapping](#-section-3-authentic-hud-controller-mapping)
-  - [🏋️‍♂️ Section 4: Advanced Practice Preset Directory](#️️-section-4-advanced-practice-preset-directory)
-    - [Preset A: Punch-Roll-Jump (PRJ) \[Default\]](#preset-a-punch-roll-jump-prj-default)
-    - [Preset B: Ledge Boosted Jump (Ledge Boost)](#preset-b-ledge-boosted-jump-ledge-boost)
-    - [Preset C: Ledge Extended Uppercut](#preset-c-ledge-extended-uppercut)
-    - [Preset D: Ground Pound Jump](#preset-d-ground-pound-jump)
-    - [Preset E: Rolljump High Jump (Bounce Jump)](#preset-e-rolljump-high-jump-bounce-jump)
-  - [🏃‍♂️ Section 5: Standard Daily Boot \& REPL Setup](#️-section-5-standard-daily-boot--repl-setup)
-    - [1. Configure Your Personal Profile (`goal_src/user/poly/`)](#1-configure-your-personal-profile-goal_srcuserpoly)
-    - [2. Boot Protocol](#2-boot-protocol)
-  - [📚 References \& Sources Index](#-references--sources-index)
+1. [Controls & Hotkeys](#-section-1-controls--hotkeys)
+2. [Rhythm Coach & Metronome Architecture (`goal-tempo`)](#-section-2-rhythm-coach--metronome-architecture-goal-tempo)
+3. [Authentic HUD Controller Mapping](#-section-3-authentic-hud-controller-mapping)
+4. [14-Drill Practice Preset Directory](#-section-4-14-drill-practice-preset-directory)
+5. [Standard Daily Boot & REPL Setup](#-section-5-standard-daily-boot--repl-setup)
+6. [References & Technical Sources](#-references--technical-sources)
 
 ---
 
-## 🎮 Section 1: Speedrun Practice Mod Controls
+## 🎮 Section 1: Controls & Hotkeys
 
-The base codebase inherits the robust debugging and practice tools from the **OG-Speedrun-Practice** framework [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. Use these controller combinations in-game to manage your practice space:
+### Rhythm Coach & Practice Warps (`goal-tempo`)
+Use these controller and REPL shortcuts to control the Rhythm Coach, switch drills on the fly, and practice tricky setups:
+
+| Input / Shortcut | Action / Effect |
+|------------------|-----------------|
+| **Hold L2 + R2 + Start** | Direct shortcut (`main.gc`) to open the **Rhythm Coach** pause menu. |
+| **Hold L1 + R1 + D-Pad Left / Right** | Cycle through all **14 movement tech drill presets** live in-game. |
+| **Hold L1 + R1 + D-Pad Up** | Save your current **3D practice spot** (position & orientation). |
+| **Hold L1 + R1 + D-Pad Down** | **Instant warp** back to your saved 3D practice spot. |
+| **`Ctrl + O` / `Ctrl + T`** | REPL shortcuts synced with the `trainer-enabled?` pause menu state. |
+
+### Base Speedrun Practice Mod Controls (`OG-Speedrun-Practice`)
+The base codebase inherits debugging and practice tools from **OG-Speedrun-Practice**:
 
 | Button Combination | Keyboard Equivalent | Action / Effect |
 |--------------------|---------------------|-----------------|
-| **Hold L1 + R1 + X** and press **Start** | *Menu Trigger* | Brings up the on-screen speedrunner menu for fast resets and access to custom checkpoints [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. |
-| **Hold L2 + dpad Down** | `Ctrl + C` | Set a custom checkpoint at Jak's current position (remembers if you are on FlutFlut or Zoomer) [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. |
-| **Hold L2 + dpad Up** | `Ctrl + V` | Reset to last selected skip/trick, or to custom checkpoint, whichever was used most recently [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. |
-| **Hold L2 + dpad Left** | `1 + Left Arrow` | Get on FlutFlut, or get off FlutFlut/Zoomer if already mounted [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. |
-| **Hold L2 + dpad Right** | `1 + Right Arrow` | Get on Zoomer, or get off FlutFlut/Zoomer if already mounted [OG-Speedrun-Practice/README.md at main · OpenGOAL-Mods/OG-Speedrun-Practice · GitHub]. |
+| **Hold L1 + R1 + X** and press **Start** | *Menu Trigger* | Brings up the on-screen speedrunner menu for fast resets and access to custom checkpoints. |
+| **Hold L2 + D-Pad Down** | `Ctrl + C` | Set a custom checkpoint at Jak's current position (remembers FlutFlut or Zoomer state). |
+| **Hold L2 + D-Pad Up** | `Ctrl + V` | Reset to last selected skip/trick, or to custom checkpoint, whichever was used most recently. |
+| **Hold L2 + D-Pad Left** | `1 + Left Arrow` | Get on FlutFlut, or get off FlutFlut/Zoomer if already mounted. |
+| **Hold L2 + D-Pad Right** | `1 + Right Arrow` | Get on Zoomer, or get off FlutFlut/Zoomer if already mounted. |
 
-*Note: Ensure **Speedrunner Mode** is toggled to ON in the in-game Miscellaneous Options to enable custom inputs [In-game Settings | OpenGOAL].*
+*Note: Ensure **Speedrunner Mode** is toggled to ON in the in-game Miscellaneous Options to enable custom speedrunner inputs.*
 
 ---
 
 ## 🚀 Section 2: Rhythm Coach & Metronome Architecture (`goal-tempo`)
 
-The **Rhythm Coach** (`goal-tempo`) is a custom-engineered multitasking process that runs at **60 frames per second (300Hz internal engine ticks)** [Process and State | OpenGOAL, Standard library | OpenGOAL]. It evaluates timing accuracy between frame-perfect state transitions and triggers synchronized, spatialized audio cues to build auditory muscle memory [Process and State | OpenGOAL, Symbol Index | OpenGOAL].
+The **Rhythm Coach** (`goal-tempo`) is a custom multitasking process running at **60 frames per second (300Hz internal engine ticks)**. It evaluates timing accuracy between frame-level state transitions, tracks controller input edges, and triggers synchronized audio/visual cues to build muscle memory.
 
 ```
   +-------------------------------------------------------------+
-  |                   GOAL Kernel Scheduler                      |
+  |                   GOAL Kernel Scheduler                     |
   |  Ticks at 300Hz / Runs Process Loops at 60fps               |
   +------------------------------+------------------------------+
                                  | (Cooperative Yield)
                                  v
   +-------------------------------------------------------------+
-  |              tempo-coach-process (LISP Heap)                |
-  |  - Bypasses 256-Byte Thread Stack                           |
-  |  - Tracks Target States via Pointer: (-> *target* state)     |
+  |       tempo-coach-process (1024-Byte Stack + LISP Heap)     |
+  |  - Tracks Target States via Pointer: (-> *target* state)    |
+  |  - Syncs Live with Pause Menu (*trainer-settings*)          |
   +------------------------------+------------------------------+
                                  | (Visual & Audio Feeds)
                                  v
   +------------------------------+------------------------------+
   |           HUD Buffer         |         Audio Engine         |
-  |   Prints to *stdcon* buffer  |   sound-play-by-name (300Hz) |
+  |   *stdcon* & Tips at X=502   |   sound-play-by-name (300Hz) |
   +------------------------------+------------------------------+
 ```
 
-### 1. Heap-Allocated Process State
-The default OpenGOAL thread scheduler allocates a strict **256-byte stack** to running CPU threads [Process and State | OpenGOAL]. High-level variables declared in standard nested loops easily overflow this boundary [Process and State | OpenGOAL, Language basics | OpenGOAL]. To guarantee 100% stability, our coach is compiled as a custom type `tempo-coach-process` inheriting from the engine's base `process` class [Process and State | OpenGOAL, Type system | OpenGOAL]:
-* All timing data, physical input captures, and session stats are stored as **heap fields** rather than stack registers [Process and State | OpenGOAL, Type system | OpenGOAL].
-* Field updates use the pointer dereference operator `(-> self field-name)`, bypassing local stack frames completely [Process and State | OpenGOAL, Syntax and examples | OpenGOAL].
+### 1. Stack-Safe Process & Heap Architecture
+* **1024-Byte Process Stack:** Allocates a `1024`-byte stack to `tempo-coach-process` on `*nk-dead-pool*` to prevent kernel stack overflows during complex frame evaluations.
+* **Heap-Allocated Process Fields:** Timing timestamps (`*t1*`, `*t2*`, `*t3*`), physical input captures, and beat states are stored as process heap fields (`(-> self field-name)`), avoiding stack frame corruption.
 
-### 2. Context-Aware Double & Multi-Buffering
-To handle the edge cases of high-speed speedrunning movement, the thread uses dynamic state-buffering:
-* **Double-Buffered Uppercuts:** Evaluates both grounded (`target-attack-uppercut`) and aerial (`target-attack-uppercut-jump`) states during lunge-cancels to accommodate 1-tick grounded frames [Process and State | OpenGOAL, Symbol Index | OpenGOAL].
-* **Multi-Buffered Landing Frames:** Detects when players carry Left Analog stick momentum upon landing, safely accepting `target-hit-ground`, `target-stance`, or `target-walk` to prevent dropped inputs [Process and State | OpenGOAL, Symbol Index | OpenGOAL].
-* **Dynamic Error Gates:** Automatically disables accidental crouch-uppercut error handlers when executing drills that intentionally utilize uppercut transitions [Checkpoint Randomizer | OpenGOAL, Symbol Index | OpenGOAL].
+### 2. Pause Menu Integration & Persistent Settings (`progress-pc.gc`)
+* **Synced `trainer-settings` Type:** The `trainer-settings` basic type definition is synchronized identically across `progress-pc.gc` and `goal-tempo.gc`, with a resilient config deserializer that recovers safe defaults if settings on disk are invalid.
+* **Live Menu Controls:**
+  * **Enable Trainer (`on-off`):** Bound with an `on-change` callback (`tempo-on-toggle`) to dynamically start or stop `tempo-coach-process`, synced with REPL shortcuts (`Ctrl + O` / `Ctrl + T`).
+  * **Drill Preset (`slider`, `0.0` to `13.0`):** Selects any of the 14 movement tech presets directly from the pause menu.
+  * **Target BPM (`slider`):** Adjusts metronome tempo with integer-conversion and divide-by-zero / float-jitter guards in the tick math (`(/ 18000 safe-bpm)`).
+  * **Metronome Volume (`slider`):** Scales audio ping volume (`0.0` to `1.0`).
 
-### 3. Dual-Feedback Metronome
-* **Visual Metronome:** Renders a real-time bouncing indicator (`*`) across an active HUD track on the connection frame buffer (`*stdcon*`) [Standard library | OpenGOAL, Symbol Index | OpenGOAL].
-* **Acoustic Metronome:** Fires a high-pitched downbeat ping (`money-pickup` sound cue) [Symbol Index | OpenGOAL], followed by echoing sub-beat metronome ticks scheduled dynamically to match your personal best execution frame gaps [Standard library | OpenGOAL, Process and State | OpenGOAL].
+### 3. Context-Aware Buffering & HUD Refinements
+* **Double & Multi-Buffered State Detection:** Handles 1-frame grounded uppercut transitions (`target-attack-uppercut` / `target-attack-uppercut-jump`) and landing stick-active variants (`target-hit-ground` / `target-stance` / `target-walk`).
+* **Clamped Gap 2 Recovery Window:** Gap 2 tracking is clamped to valid recovery windows (`1–25` frames) to prevent outlier spikes from skewing learned BPM calculations.
+* **Non-Overlapping HUD Layout:** Coaching tips are repositioned to `X=502` to eliminate text overlap with the base speedrun mod's on-screen display.
+
+### 4. Dual-Feedback Metronome
+* **Visual Metronome:** Renders a real-time bouncing indicator (`*`) across the `*stdcon*` HUD track, alongside live frame-gap measurements, learned BPM, accuracy percentage, and failure diagnostics (e.g., *Input Eaten*, *Combo Dropped*, *Accidental Uppercut*).
+* **Acoustic Metronome:** Fires a high-pitched downbeat ping (`money-pickup` sound cue), followed by echoing sub-beat clicks scheduled dynamically to match your fastest clean execution gaps.
 
 ---
 
 ## 🎨 Section 3: Authentic HUD Controller Mapping
 
-To preserve the authentic look of the game, the rhythm coach renders color-coded PlayStation controller symbols directly onto the native text buffer [Font Color Tables | OpenGOAL, Standard library | OpenGOAL]. This is accomplished by leveraging the game engine's internal **Font Color Tables** defined in `font-h.gc` [Font Color Tables | OpenGOAL].
+To preserve the authentic look of *Jak and Daxter*, the Rhythm Coach renders color-coded PlayStation controller labels directly onto the native text buffer using OpenGOAL's **Font Color Tables** (`font-h.gc`).
 
-Using the escape command format `~[index]L`, text formatting is instantly mapped to PlayStation hardware color identities [Font Color Tables | OpenGOAL, Standard library | OpenGOAL]:
+Using the `~[index]L` format escape codes, text formatting maps directly to PlayStation button colors:
 
 | Escape Code | Symbol Rendered | Associated Hardware Key | Color ID / Brand Match |
 |-------------|-----------------|-------------------------|------------------------|
-| `~24L`      | `[Square]`      | Lunge / Punch Attack    | Pink [Font Color Tables | OpenGOAL] |
-| `~25L`      | `[Circle]`      | Spin Attack / Glide     | Red [Font Color Tables | OpenGOAL] |
-| `~26L`      | `[Triangle]`    | Zoomer Mounting         | Green [Font Color Tables | OpenGOAL] |
-| `~27L`      | `[X]`           | Ground Jump / Bouncer   | Blue [Font Color Tables | OpenGOAL] |
-| `~22L`      | `[L1] / [R1]`   | Roll / Crouch Bumper    | Dark Gray [Font Color Tables | OpenGOAL] |
-| `~0L`       | *Reset*         | Default Font Color      | White [Font Color Tables | OpenGOAL] |
+| `~24L` | `[Square]` | Lunge / Punch Attack | Pink |
+| `~25L` | `[Circle]` | Spin Attack / Glide | Red |
+| `~26L` | `[Triangle]` | Goggles / Zoomer Mount | Green |
+| `~27L` | `[X]` | Ground Jump / Bounce | Blue |
+| `~22L` | `[L1] / [R1]` | Roll / Crouch Bumper | Dark Gray |
+| `~0L` | *Reset* | Default Font Color | White |
 
 *Example Implementation in GOAL:*
 ```goal
-(format *stdcon* "Input: ~24L[Square]~0L -> ~27L[X]~0L" ) ;; [Standard library | OpenGOAL, Font Color Tables | OpenGOAL]
+(format *stdcon* "Input: ~24L[Square]~0L -> ~27L[X]~0L")
 ```
 
 ---
 
-## 🏋️‍♂️ Section 4: Advanced Practice Preset Directory
+## 🏋️‍♂️ Section 4: 14-Drill Practice Preset Directory
 
-The coach comes packed with five pre-configured training modules [GOAL-Tempo Repository | GitHub]. Each preset targets a specific speedrun movement mechanic by mapping its sequence directly to the internal player state machine [Process and State | OpenGOAL, Symbol Index | OpenGOAL].
+The Rhythm Coach includes **14 movement tech drill presets**, selectable via the pause menu slider (`0.0`–`13.0`) or live in-game with **`L1 + R1 + Left / Right`**:
 
-### Preset A: Punch-Roll-Jump (PRJ) [Default]
-* **Movement Tech:** Drills the timing of your flat-ground lunge cancel to maximize forward velocity [Appendix | OpenGOAL, Symbol Index | OpenGOAL].
-* **Target State Sequence:** 
-  $$\text{target-running-attack (Punch)} \rightarrow \text{target-wheel (Roll)} \rightarrow \text{target-wheel-flip (Jump)}$$
-* **Target Inputs:** `Square` $\rightarrow$ `L1` $\rightarrow$ `X` [Appendix | OpenGOAL]
-* **REPL Load Code:**
-  ```goal
-  (tempo-set-drill-presets "Punch-Roll-Jump (PRJ)" 'target-running-attack 'target-wheel 'target-wheel-flip 'square 'l1 'x)
-  ```
-
-### Preset B: Ledge Boosted Jump (Ledge Boost)
-* **Movement Tech:** Slow-walk off a high ledge, executing a punch and jump cancel at the absolute last frame of ground contact to gain massive horizontal distance [Appendix | OpenGOAL, Checkpoint Randomizer | OpenGOAL].
-* **Target State Sequence:** 
-  $$\text{target-running-attack} \rightarrow \text{target-attack-uppercut-jump} \rightarrow \text{target-attack-air}$$
-* **Target Inputs:** `Square` $\rightarrow$ `X` $\rightarrow$ `Circle` *(Gap 1: 1–2 frames, Gap 2: delayed glide)*
-* **REPL Load Code:**
-  ```goal
-  (tempo-set-drill-presets "Ledge Boosted Jump" 'target-running-attack 'target-attack-uppercut-jump 'target-attack-air 'square 'x 'circle)
-  ```
-
-### Preset C: Ledge Extended Uppercut
-* **Movement Tech:** Initiate a lunge punch on flat ground, carry your momentum past a cliff edge, and double-tap jump and spin in mid-air to clear massive gaps [Appendix | OpenGOAL, Symbol Index | OpenGOAL].
-* **Target State Sequence:** 
-  $$\text{target-running-attack} \rightarrow \text{target-attack-uppercut-jump} \rightarrow \text{target-attack-air}$$
-* **Target Inputs:** `Square` $\rightarrow$ `X` $\rightarrow$ `Circle` *(Gap 1: extended slide, Gap 2: rapid double-tap)*
-* **REPL Load Code:**
-  ```goal
-  (tempo-set-drill-presets "Extended Uppercut" 'target-running-attack 'target-attack-uppercut-jump 'target-attack-air 'square 'x 'circle)
-  ```
-
-### Preset D: Ground Pound Jump
-* **Movement Tech:** High-jump, execute a dive, and tap jump the exact frame of landing to translate vertical slam momentum into a high bounce [Appendix | OpenGOAL, Symbol Index | OpenGOAL].
-* **Target State Sequence:** 
-  $$\text{target-jump} \rightarrow \text{target-flop} \rightarrow \text{target-flop-hit-ground}$$
-* **Target Inputs:** `X` $\rightarrow$ `Square` $\rightarrow$ `X`
-* **REPL Load Code:**
-  ```goal
-  (tempo-set-drill-presets "Ground Pound Jump" 'target-jump 'target-flop 'target-flop-hit-ground 'x 'square 'x)
-  ```
-
-### Preset E: Rolljump High Jump (Bounce Jump)
-* **Movement Tech:** Execute a rolljump and tap jump on the exact frame you contact the ground to perform a frame-perfect bounce jump [Appendix | OpenGOAL, Symbol Index | OpenGOAL].
-* **Target State Sequence:** 
-  $$\text{target-wheel-flip} \rightarrow \text{target-hit-ground} \rightarrow \text{target-high-jump}$$
-* **Target Inputs:** `L1` $\rightarrow$ `X` $\rightarrow$ `X`
-* **REPL Load Code:**
-  ```goal
-  (tempo-set-drill-presets "Rolljump High Jump" 'target-wheel-flip 'target-hit-ground 'target-high-jump 'l1 'x 'x)
-  ```
+| Index | Preset Name | Movement Tech Focus |
+|-------|-------------|---------------------|
+| **0** | **Punch-Roll-Jump (PRJ)** | Flat-ground lunge cancel (`Square` $\rightarrow$ `L1` $\rightarrow$ `X`) for maximum ground traversal speed. |
+| **1** | **Ledge Boosted Jump** | Slow-walk or step off a ledge and execute a late punch-uppercut-spin for massive horizontal distance. |
+| **2** | **Extended Uppercut** | Run off a ledge, hold `Square` to delay the uppercut, and tap `X` late followed by `Circle` when Jak faces the camera. |
+| **3** | **Extended Roll Jump** | Isolate the `L1` $\rightarrow$ `X` roll-jump timing window for consistent horizontal distance. |
+| **4** | **Ledge Uppercut Cancel** | Cancel uppercut recovery at a ledge/geometry boundary while preserving momentum. |
+| **5** | **Rolljump High Jump** | Execute a rolljump and tap `X` on the exact frame of landing to chain into a bounce/high jump. |
+| **6** | **Ground Pound Rebound** | Dive (`L1` in air) and hold `X` on the exact landing frame to rebound to full high-jump height. |
+| **7** | **Double Jump Apex** | Time the second `X` press near the apex of the first jump to maximize total vertical height. |
+| **8** | **Goggles Double-Tap** | Rapidly double-tap `Triangle` for **Air Walking (Zoom Walking)** or **Fall Damage / Knockback Cancels**. |
+| **9** | **Fast Swimming Cadence** | Maintain peak swim velocity by tapping at the optimal stroke rhythm before Jak decelerates into a drift. |
+| **10** | **Quad Jump (Yellow Eco)** | Chain a high/double jump, spin (`Circle`), and mid-air Yellow Eco shot to gain extra vertical elevation. |
+| **11** | **Short Punch Cadence (150 BPM)** | Drill rapid back-to-back short punches (`Square` tap) at 150 BPM for tight platform spacing. |
+| **12** | **Long Punch Cadence (80 BPM)** | Drill rhythmic extended punches (`Square` hold) at 80 BPM for controlled half-rolljump spacing. |
+| **13** | **Water Hopping (Blue Eco)** | Time rapid `X` taps at water surface contact while powered by Blue Eco for high-speed water skips. |
 
 ---
 
 ## 🏃‍♂️ Section 5: Standard Daily Boot & REPL Setup
 
-Because OpenGOAL uses a stateful compiler, you must load the game's core type definitions and kernel symbols into memory before compiling your user mod [Language basics | OpenGOAL, Type system | OpenGOAL]. Follow this optimized daily routine to boot up and automatically connect your coach:
+Because OpenGOAL uses a stateful compiler, the game's core type definitions and `GAME.CGO` must be booted before loading `goal-tempo.gc`.
 
 ### 1. Configure Your Personal Profile (`goal_src/user/poly/`)
-Isolate your files inside a custom user folder to keep the root directory clean [Language basics | OpenGOAL]:
-*   **`goal_src/user/user.txt`** — Contains exactly: `poly`
-*   **`goal_src/user/poly/user.gc`** — *(Keep empty to avoid offline load race conditions)* [Language basics | OpenGOAL]
-*   **`goal_src/user/poly/startup.gc`** — Automates the compile and load order [Language basics | OpenGOAL]:
-    ```goal
-    (mi)                    ;; 1. Automatically build/reload the game on REPL startup
-    (lt)                    ;; 2. Automatically listen/connect to the game client
-    ;; og:run-below-on-listen
-    (ml "goal_src/user/poly/goal-tempo.gc") ;; 3. Compile and load our coach only after connecting!
-    (tempo-start)           ;; 4. Immediately boot the coach HUD!
-    ```
+* **`goal_src/user/user.txt`** — Contains: `poly`
+* **`goal_src/user/poly/user.gc`** — *(Keep empty to avoid offline load race conditions)*
+* **`goal_src/user/poly/startup.gc`** — Automates compile and load order once `GAME.CGO` is booted:
+  ```goal
+  (mi)                    ;; 1. Rebuild modified GOAL targets & text assets
+  (lt)                    ;; 2. Connect REPL listener to running game client
+  ;; og:run-below-on-listen
+  (ml "goal_src/user/poly/goal-tempo.gc") ;; 3. Compile & load Rhythm Coach after connecting
+  (tempo-start)           ;; 4. Start the coach HUD & background process
+  ```
 
 ### 2. Boot Protocol
-1.  **Start the Stateful REPL (Terminal 1):**
-    ```bash
-    task repl
-    ```
-    *This automatically compiles the base game engine and starts listening on an open communication port [Language basics | OpenGOAL, GitHub - open-goal/jak-project: Reviving the language that brought us the Jak & Daxter Series · GitHub].*
-2.  **Launch the Game Client (Terminal 2):**
-    ```bash
-    task boot-game
-    ```
-    *The split-second the window boots, Terminal 1 will connect, compile `goal-tempo.gc`, load the compiled bytes natively into the game's memory, and start rendering the Rhythm Metronome HUD automatically [Language basics | OpenGOAL, Process and State | OpenGOAL]!*
+1. **Launch the Game Client (Terminal 1):**
+   ```bash
+   task boot-game
+   ```
+   *(Use `task boot-game` rather than `task run-game` so `GAME.CGO` and global memory pools are loaded before `startup.gc` runs.)*
+2. **Start the Stateful REPL (Terminal 2):**
+   ```bash
+   task repl
+   ```
+   *The REPL connects to the running game, rebuilds any modified `.gc` targets, loads `goal-tempo.gc`, binds the pause menu, and launches the Rhythm Coach.*
 
 ---
 
-## 📚 References & Sources Index
+## 📚 References & Technical Sources
 
-All implementation details, native types, and low-level specifications utilized in this mod are strictly grounded in the official OpenGOAL documentation and project repositories:
+All implementation details, engine types, and movement tech breakdowns are grounded in the gathered OpenGOAL documentation, `jak-project` source code, and speedrunning tutorials:
 
-1.  **[Appendix | OpenGOAL](https://opengoal.dev/docs/developing/modding_examples/appendix)** — Structural index mapping custom mod behaviors, pause menus, and character/target overrides.
-2.  **[Blindfold Assist | OpenGOAL](https://opengoal.dev/docs/developing/modding_examples/blindfold_assist)** — Analog stick input configurations and native camera state events (`camera-master`).
-3.  **[Checkpoint Randomizer | OpenGOAL](https://opengoal.dev/docs/developing/modding_examples/checkpoint_randomizer)** — In-depth guide on continuing, warp triggers, and resolving softlocks during level loads.
-4.  **[Font Color Tables | OpenGOAL](https://opengoal.dev/docs/reference/color_table)** — Escape command index and color registers for native string formatting.
-5.  **[GOOS | OpenGOAL](https://opengoal.dev/docs/reference/goos)** — Syntax and specifications of GOAL's compile-time macro language.
-6.  **[GitHub - OpenGOAL-Mods/OG-Mod-Base: OG Mod Base · GitHub](https://github.com/OpenGOAL-Mods/OG-Mod-Base)** — Base template and automated release actions used for OpenGOAL mod packaging.
-7.  **[GitHub - OpenGOAL-Mods/OG-Speedrun-Practice: OG Speedrun Practice Mod · GitHub](https://github.com/OpenGOAL-Mods/OG-Speedrun-Practice)** — Active repository containing state-resets, custom checkpoints, and practice bindings.
-8.  **[GitHub - open-goal/jak-project: Reviving the language that brought us the Jak & Daxter Series · GitHub](https://github.com/open-goal/jak-project)** — Core compiler and decompiler source code.
-9.  **[In-game Settings | OpenGOAL](https://opengoal.dev/docs/usage/settings/)** — Engine documentation outlining Speedrunner Mode limits and graphic settings.
-10. **[Language basics | OpenGOAL](https://opengoal.dev/docs/reference/language_basics)** — Compiler states, top-level expressions, and S-expression structures.
-11. **[Method System | OpenGOAL](https://opengoal.dev/docs/reference/method_system)** — Virtual method dispatching, vtable hierarchies, and special `_type_` overrides.
-12. **[Package Index | OpenGOAL](https://opengoal.dev/docs/source-docs/jak1/package-index/)** — Physical file layout conventions for `goal_src/`.
-13. **[Process and State | OpenGOAL](https://opengoal.dev/docs/reference/process_and_state)** — Low-level specifications of threads, stack limits, and state machines.
-14. **[Reader | OpenGOAL](https://opengoal.dev/docs/reference/reader)** — Float, integer, symbol, and reader macro parsing.
-15. **[Standard library | OpenGOAL](https://opengoal.dev/docs/reference/lib)** — Common execution blocks (`begin`, `block`), conditions, and `format` escape codes.
-16. **[Symbol Index | OpenGOAL](https://opengoal.dev/docs/source-docs/jak1/symbol-index/)** — Comprehensive engine symbol directory.
-17. **[Syntax and examples | OpenGOAL](https://opengoal.dev/docs/reference/syntax)** — Reinterpretation casts, memory arrays, and heap object construction (`new`).
-18. **[Type system | OpenGOAL](https://opengoal.dev/docs/reference/type_system)** — Concrete specifications of the parent-child type hierarchy.
+1. **[OpenGOAL Official Docs](https://opengoal.dev/docs/reference/language_basics)** — Language Basics, Type System, Method System, Process & State, Reader, Standard Library, GOOS, Font Color Tables, In-game Settings.
+2. **[OpenGOAL Modding Examples](https://opengoal.dev/docs/developing/modding_examples/appendix)** — Appendix, Blindfold Assist (`cpad-hold?`, `runs-every-frame`), Checkpoint Randomizer (`progress-pc.gc` menu patterns, settings serialization).
+3. **[OpenGOAL Source Docs & `jak-project`](https://github.com/open-goal/jak-project)** — `main.gc`, `progress-h.gc`, `progress-pc.gc`, `text-h.gc`, `pad.gc`, `gsound.gc`, `font-h.gc`, `font.gc`, `logic-target.gc`, `hud.gc`, `debug.gc`, `timer.gc`.
+4. **[OG-Speedrun-Practice](https://github.com/OpenGOAL-Mods/OG-Speedrun-Practice)** & **[OG-Mod-Base](https://github.com/OpenGOAL-Mods/OG-Mod-Base)** — Base practice mod hotkeys, custom checkpoints, and mod scaffolding.
+5. **Speedrunning Movement Tech References** — *Jak and Daxter Tutorial: The Basics* (Billbraid), *Jak and Daxter - Movement tech tutorial* (hsblue), and the *Jak Master Knowledge Base*.
