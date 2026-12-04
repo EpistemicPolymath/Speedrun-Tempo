@@ -916,6 +916,7 @@
   (trainer-enabled #x2005) ;; Toggle option label
   (trainer-preset #x2006) ;; Drill preset selector label
   (trainer-bpm #x2007) ;; BPM slider label
+  (trainer-volume #x2008) ;; Volume slider label
 
   (save-and-load-game #x3000)
   ;; GAME-TEXT-ID ENUM ENDS

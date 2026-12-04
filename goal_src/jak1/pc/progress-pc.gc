@@ -1213,7 +1213,9 @@
        game-option
        (new 'static 'game-option :option-type (game-option-type on-off) :name (text-id trainer-enabled) :scale #t) ; Parameters are for min and max BPM values for the slider
        (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-bpm) :scale #t :param1 60.0 :param2 250.0 :slider-step-size 1.0)
-       (new 'static 'game-option :option-type (game-option-type button) :name (text-id back) :scale #t)))
+       (new 'static 'game-option :option-type (game-option-type slider) :name (text-id trainer-volume) :scale #t :param1 0.0 :param2 1.0 :slider-step-size 0.05 :slider-show-decimal? #t)
+       (new 'static 'game-option :option-type (game-option-type button) :name (text-id back) :scale #t)
+       ))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;  DATA LISTS
@@ -2401,10 +2403,12 @@
   (cond
     (*trainer-settings*
       (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *trainer-settings* trainer-enabled?))
-      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm)))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *trainer-settings* target-bpm))
+      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *trainer-settings* metronome-volume)))
     (else
       (set! (-> *rhythm-coach-options* 0 value-to-modify) (&-> *progress-carousell* symbol-backup))
-      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *progress-carousell* int-backup))))
+      (set! (-> *rhythm-coach-options* 1 value-to-modify) (&-> *progress-carousell* int-backup))
+      (set! (-> *rhythm-coach-options* 2 value-to-modify) (&-> *progress-carousell* int-backup))))
 
 
   (dotimes (i (1- (-> *cheats* length)))
